@@ -1,0 +1,231 @@
+# BlindTalk · 盲讲训练场
+
+> **合上答案，用自己的话讲一遍。**
+> 面向 Java 后端面试准备的 AI 多轮语音训练平台 —— 聚焦高延迟外部调用下的**并发一致性、InnoDB 死锁治理、租约执行权、线程池隔离、Redis Lua 限流与 `SmartLifecycle` 优雅停机恢复**。
+
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 3.5.9](https://img.shields.io/badge/Spring%20Boot-3.5.9-brightgreen)
+![MySQL 8.0](https://img.shields.io/badge/MySQL-8.0-blue)
+![Redis 7.4](https://img.shields.io/badge/Redis-7.4-red)
+![RocketMQ 5.3](https://img.shields.io/badge/RocketMQ-5.3-blueviolet)
+![MinIO](https://img.shields.io/badge/MinIO-Private%20Audio-C72E49)
+![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883)
+![Tests 179 Passing](https://img.shields.io/badge/Tests-179%20Passing%20%7C%200%20Deadlocks-success)
+
+---
+
+## 为什么做这个项目？
+
+很多背过八股文的同学，换一个场景题面就讲不清底层原理。**BlindTalk** 围绕「**独立作答 → 逐字原话证据诊断 → 最多 2 轮针对性追问 → 变式题迁移 → 次日换题复练对照**」构建训练闭环，内置集合、并发、数据库 15 道版本化 Java 核心题，并按稳定考查点对比初练与次日复练的原话证据。
+
+在后端工程上，ASR 转写与 LLM 诊断是**秒级高延迟且不可靠的外部 I/O**。本项目的核心工程实践不在于简单封装模型 API，而在于解决真实异步链路中的六类经典难题：
+
+1. **网络重发与双端同时提交**不能跳轮、不能重复创建作业；
+2. **事务 Outbox 扫描与状态推进并发**不能触发 InnoDB 反向加锁死锁；
+3. **长耗时外部调用期间**必须续租保活，续租失败或进程宕机时要能安全自隔离与接管，迟到结果不得污染状态；
+4. **服务发布/重启时**不能让正在运行的任务苦等 3 分钟租约过期，必须在连接池关闭前优雅排空并即时释放租约；
+5. **慢外部调用**不能拖垮 Web 线程或打穿 API 预算与频控；
+6. **私有录音上传、引用与清理**并发时不能误删已关联回答的音频，且页面刷新/断线后必须无损恢复进度。
+
+---
+
+## 系统架构与核心链路
+
+### 1. 整体架构拓扑
+
+```mermaid
+flowchart LR
+    Client["Vue 3 工作台<br/>HTTP + SSE"] --> API["Api / Auth<br/>鉴权与入口限流"]
+
+    subgraph Sync["受理短事务 · 202"]
+        API --> Training["Training<br/>FOR UPDATE / version<br/>requestId 幂等"]
+        Training --> MySQL[("MySQL 8.0<br/>Flyway V1-V9")]
+    end
+
+    subgraph Async["异步调度与执行"]
+        MySQL --> Outbox["Messaging<br/>无锁读按主键投递<br/>7d 分批清理"]
+        Outbox --> MQ["RocketMQ 5.3<br/>ASR / DIAGNOSE"]
+        MySQL -. "5s 扫描补偿" .-> Worker
+        MQ --> Worker["Worker<br/>SynchronousQueue 池<br/>心跳自隔离 + SmartLifecycle"]
+    end
+
+    subgraph Guard["调用治理与存储"]
+        Worker --> CallControl["CallControl<br/>Redis Lua 限流<br/>MySQL 预算事务"]
+        CallControl --> Providers["Providers<br/>ASR / LLM + 引文校验"]
+        API --> Audio["AudioStorage<br/>MinIO 私有桶 + 状态机"]
+        Worker --> Audio
+    end
+
+    Worker --> Events["Events / Redis PubSub<br/>版本化 SSE 快照"]
+    Events --> Client
+```
+
+### 2. 一次回答从提交到故障恢复的边界
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Vue 3 工作台
+    participant T as Api / Training
+    participant DB as MySQL (InnoDB)
+    participant M as Outbox / RocketMQ
+    participant W as Worker + Heartbeat
+    participant C as CallControl + Providers
+
+    U->>T: POST /answers (requestId, version, text/audioId)
+    T->>DB: 短事务: 会话 FOR UPDATE + 唯一键/指纹校验 + 写回答/作业/Outbox
+    DB-->>T: Commit
+    T-->>U: 202 Accepted (jobId)
+
+    M->>W: 投递阶段通知 (或 5s DB 补偿扫描兜底)
+    W->>DB: 条件 UPDATE 领取作业 (写入 UUID lease_token)
+    loop 每隔 lease/3 独立心跳池续租
+        W->>DB: 校验 token + stage + 状态续租 (异常触边界即 fenced 自隔离)
+    end
+
+    alt 语音回答 (ASR 阶段)
+        W->>C: Redis Lua 限流 + 短事务预占预算 -> 调用 ASR
+        C-->>W: 转写文本
+        W->>DB: 事务保存转写 Checkpoint + 推进至 DIAGNOSE + 新插 Outbox
+    end
+
+    W->>C: Redis Lua 限流 + 短事务预占预算 -> 调用 LLM (支持 1 次引文修复)
+    C-->>W: 校验通过的结构化诊断与追问
+    W->>DB: 核对 lease_token + 当前轮 -> 事务保存诊断、生成下一轮并更新游标
+    W-->>U: Redis Pub/Sub -> SSE 推送最新数据库快照
+```
+
+---
+
+## 核心后端工程亮点
+
+所有机制均在源码中落地，点击右侧路径可直接阅读带中文职责注释的对应实现：
+
+| 模块 | 解决的工程问题与核心机制 | 源码入口 |
+| --- | --- | --- |
+| **轮次并发控制与幂等** | 以 MySQL `SELECT FOR UPDATE` 行锁、`version` 乐观校验、`(user_id, request_id)` 联合唯一索引及 SHA-256 内容指纹区分超时重发与双端并发；短事务原子提交诊断、下一轮与会话游标，防止跳轮或重复推进。 | [`Training.java`](server/src/main/java/dev/blindtalk/Training.java) |
+| **Outbox 死锁治理与可靠投递** | 基于 RocketMQ 双阶段 Topic 与事务 Outbox 解耦 ASR/诊断；定位并根除原批量子查询 `UPDATE outbox ... EXISTS (SELECT ... FROM job)` 与阶段事务反向加锁导致的 InnoDB 死锁，改为**无锁读 `LEFT JOIN` + 按主键单行跳过/领取**、令牌回写、指数退避（上限 60s）与 7 天按主键分批清理。 | [`Messaging.java`](server/src/main/java/dev/blindtalk/Messaging.java) |
+| **租约执行权与优雅停机** | MySQL 条件更新领取 + UUID `lease_token` + 独立心跳池（`lease/3` 续租与独立查询超时），更新 0 行明确失权、异常且 `now + interval >= leaseUntil` 时本地自隔离（`fenced`）取消在途 HTTP；ASR 落库为 Checkpoint 供重试复用；实现 **`SmartLifecycle`（`DEFAULT_PHASE - 4096`，Tomcat 停流后、HikariPool 关闭前）**，宽限期排空后取消在途请求并事务释放租约（`SHUTDOWN_RELEASED`，不额外消耗 `attempts`）。 | [`Worker.java`](server/src/main/java/dev/blindtalk/Worker.java) |
+| **双阶段线程池与容量保护** | ASR 与诊断分别配置 `ThreadPoolExecutor` + `SynchronousQueue` + `AbortPolicy` 隔离每实例并发，拒绝后由持久化作业扫描兜底；限流等待落库释放线程；OkHttp 配置多级超时（10s/40s/45s）并禁用连接失败自动重试。 | [`Worker.java`](server/src/main/java/dev/blindtalk/Worker.java)<br>[`Providers.java`](server/src/main/java/dev/blindtalk/Providers.java) |
+| **Redis Lua 限流与预算归属** | 单条 Lua 脚本原子校验用户级 / 全局级固定窗口，统一保护 ASR、LLM 与修复调用；MySQL 短事务内以条件更新同步预占用户每日额度与评测运行上限，结合 `TRAINING` / `EVALUATION` 互斥约束与复合外键（V7）防止预算穿透和归属错配。 | [`CallControl.java`](server/src/main/java/dev/blindtalk/CallControl.java) |
+| **私有录音生命周期与跨实例恢复** | MinIO 私有桶授权回听，上传按 `(user_id, request_id)` + SHA-256 指纹与租约去重；通过 MySQL 行锁、`UPLOADING`/`READY`/`CLEANING`/`DELETED` 状态互斥与 `V9` `training_turn(audio_id)` 索引协调引用与 24h 残留清理；Redis Pub/Sub + 独立有界通知池 + SSE 版本化快照保障断线刷新无损恢复；Micrometer 暴露投递、冲突、接管、失权、停机释放与时钟偏差指标。 | [`AudioStorage.java`](server/src/main/java/dev/blindtalk/AudioStorage.java)<br>[`Events.java`](server/src/main/java/dev/blindtalk/Events.java)<br>[`ReliabilityMetrics.java`](server/src/main/java/dev/blindtalk/ReliabilityMetrics.java) |
+
+---
+
+## 工作台实拍界面
+
+以下截图均在本地运行最新代码实时截取（无密钥演示模式）：
+
+### 1. 题库工作台（15 道版本化 Java 核心题，按集合 / 并发 / 数据库筛选）
+
+![BlindTalk 题库工作台](docs/assets/01-question-bank.png)
+
+### 2. 多轮盲讲与原话证据诊断（逐字引文校验、缺陷判定与针对性追问）
+
+![BlindTalk 多轮诊断与逐字引文](docs/assets/02-training-diagnosis.png)
+
+### 3. 次日变式复练前后对照（同一考查点 `可见性与原子性`：需纠正 → 已说明 · 理解改善）
+
+![BlindTalk 同一考查点复练前后对照](docs/assets/03-review-comparison.png)
+
+<details>
+<summary>点击展开：复练计划页截图（支持按日期调整待复练任务）</summary>
+
+![BlindTalk 复练计划](docs/assets/04-review-plan.png)
+
+</details>
+
+---
+
+## 可复现工程验证数据
+
+> **声明**：所有结果均基于本机与可控容器/替身环境实测，标注具体前置条件，**不代表线上生产吞吐、生产 SLA 或大模型整体准确率提升结论**。
+
+| 验证项 | 实测结果 | 实验范围与复现入口 |
+| --- | --- | --- |
+| **全量自动化契约与单测** | **179 项全部通过**（0 失败 / 0 错误 / 0 跳过），全量日志死锁 **0** | H2 82 + Testcontainers MySQL 8.0.44 82 + 规则单测 11 + 续租自隔离单测 1 + 真实本机 MinIO 3（`scripts/server.ps1 -Test`） |
+| **MySQL Outbox 并发死锁前后对照** | 修改前 **5.53s 稳定复现 `Deadlock found`** → 修改后 **0 死锁、0 锁冲突** | 4 写线程高频推进阶段 + 1 扫描线程紧密轮询 5s（`MySqlTrainingTest#outboxScanAndStageTransitionsDoNotDeadlock`） |
+| **进程级优雅停机与重启恢复** | 30s 租约重启恢复 **`28.36s` → `5.51s`**（服务就绪后 **15ms** 完成） | 独立 H2 + 本机可控 HTTP 桩，30s 租约、3s 宽限期（`node scripts/verify-graceful-shutdown.mjs`） |
+| **并发受理基准（受控替身）** | 30 路并发受理 **p95 83ms**，完成 p95 12.95s | 本机 MySQL + Redis + RocketMQ + 固定 120ms HTTP 替身（`node scripts/load.mjs`，11-07 基线） |
+| **转写 Checkpoint 强杀恢复** | 强杀重启后 **ASR 仅执行 1 次**，仅生成一个下一轮 | 独立库 + 受控桩强杀验证转写复用与过期执行者拒写（`node scripts/verify-recovery.mjs`） |
+
+---
+
+## 3 步快速启动
+
+### 方式一：无密钥演示模式（推荐，1 分钟体验）
+
+无需 Docker、Redis、RocketMQ 或任何 AI API Key，使用内置 H2 文件库与固定演示诊断。前置要求：**JDK 21+**、**Node.js 22.12+**、**pnpm 11**。
+
+**第 1 步：启动后端（默认监听 `127.0.0.1:8088`）**
+
+```powershell
+# Windows PowerShell（项目根目录）
+pwsh -File scripts/server.ps1
+```
+
+```bash
+# macOS / Linux
+cd server && ./mvnw spring-boot:run -Dspring-boot.run.profiles=demo
+```
+
+**第 2 步：启动前端工作台（默认监听 `127.0.0.1:5188`）**
+
+```bash
+cd client
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+**第 3 步：浏览器体验完整闭环**
+
+1. 打开 `http://127.0.0.1:5188`，注册一个本地账号。
+2. 选择 **「为什么 volatile 修饰的 count++ 仍会丢更新？」**：
+   - 尝试先答 `volatile 修饰的 count++ 就是原子的` → 系统标出 `需纠正` 与原话引文，并触发底层机制追问；
+   - 继续答完追问与库存变式题，即可在 **「复练计划」** 中看到生成的复练任务；
+3. 点击 **「开始复练」**，在库存变式题中回答 `检查库存和扣减必须一起完成` → 完成页将展示 **「同一考查点 · 复练前后对照（理解改善）」**。
+
+---
+
+### 方式二：完整中间件模式（MySQL + Redis + RocketMQ + MinIO + 真实 ASR/LLM）
+
+```powershell
+# 1. 复制环境变量模板（密钥仅留在本机 .env，已被 .gitignore 忽略）
+Copy-Item .env.example .env
+
+# 2. 启动基础中间件（MySQL 8.0.44 / Redis 7.4 / RocketMQ 5.3.4 / MinIO）
+docker compose up -d
+
+# 3. 以 full 模式启动后端，再启动前端
+pwsh -File scripts/server.ps1 -Mode full
+```
+
+- 接入真实模型：在 `.env` 设置 `AI_MODE=remote`，填入 `LLM_URL` / `LLM_KEY` / `LLM_MODEL`（已验证 DeepSeek `deepseek-flash`）与 `ASR_URL` / `ASR_KEY` / `ASR_MODEL`（已验证硅基流动 `FunAudioLLM/SenseVoiceSmall`）及本机 `FFMPEG` 路径。
+- 如本机无法拉取 MinIO 镜像，可运行 `docker compose up -d mysql redis broker` 并在 `.env` 中设置 `STORAGE=local` 回退本地私有目录存储。
+
+---
+
+## 项目结构与延伸文档
+
+```text
+blind-talk/
+├─ server/                         Java 21 + Spring Boot 3.5.9 后端工程
+│  ├─ README.md                    后端 35 个源码文件、11 个测试与 V1-V9 迁移逐文件导航
+│  ├─ pom.xml                      Maven 依赖与打包配置
+│  └─ src/
+│     ├─ main/java/dev/blindtalk/  核心业务、并发事务、Outbox、Worker、限流与评测实现
+│     ├─ main/resources/           application*.yml、题库 JSON 与 Flyway V1-V9 迁移
+│     └─ test/java/dev/blindtalk/  H2 / Testcontainers MySQL / MinIO 共享业务契约测试
+├─ client/                         Vue 3 + Vite 7 训练工作台前端
+│  └─ src/                         App.vue / ReviewComparison.vue / FeedbackPanel.vue
+├─ scripts/                        启停、冒烟、压测、停机恢复对照与离线维护脚本
+├─ docs/
+│  ├─ DEVELOPMENT.md               完整 API 清单、配置参数、故障验证矩阵与评测 CLI 指南
+│  └─ assets/                      工作台实时截图
+├─ compose.yml                     MySQL / Redis / RocketMQ / MinIO 本地编排
+├─ broker.conf                     RocketMQ Broker 本地配置
+└─ .env.example                    公开环境变量模板
+```
+
+- **源码逐文件导读**：[`server/README.md`](server/README.md)（含训练主链路与反馈评测旁路图，所有生产与测试文件顶部均有中文职责注释）
+- **完整接口、参数与故障验证手册**：[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)

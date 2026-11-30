@@ -1,0 +1,16 @@
+# 本机演示配置：使用 H2、固定诊断和本地录音，关闭 Redis 与 RocketMQ。
+# 覆盖 application.yml 的同名项，供无密钥演示及部分工程测试使用。
+spring:
+  datasource:
+    url: jdbc:h2:file:./.data/blindtalk;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password: ''
+management:
+  health:
+    redis:
+      enabled: false
+blind:
+  ai-mode: demo
+  storage: local
+  redis-enabled: false
+  mq-enabled: false

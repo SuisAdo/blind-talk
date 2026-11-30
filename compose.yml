@@ -1,0 +1,53 @@
+name: blind-talk
+services:
+  mysql:
+    image: mysql:8.0.44
+    ports: ["127.0.0.1:3318:3306"]
+    environment:
+      MYSQL_DATABASE: blindtalk
+      MYSQL_USER: blindtalk
+      MYSQL_PASSWORD: ${DB_PASSWORD:-blindtalk-local}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-blindtalk-root-local}
+    volumes: ["mysql-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      retries: 30
+  redis:
+    image: redis:7.4-alpine
+    ports: ["127.0.0.1:6388:6379"]
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address :9001
+    ports: ["127.0.0.1:9018:9000", "127.0.0.1:9019:9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER:-blindtalk}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-blindtalk-local-storage}
+    volumes: ["audio-data:/data"]
+  namesrv:
+    image: apache/rocketmq:5.3.4
+    command: sh mqnamesrv
+    ports: ["127.0.0.1:9888:9876"]
+    environment:
+      JAVA_OPT_EXT: -server -Xms128m -Xmx256m -Xmn64m
+  broker-init:
+    image: apache/rocketmq:5.3.4
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown 3000:3000 /home/rocketmq/store"]
+    volumes: ["mq-data:/home/rocketmq/store"]
+  broker:
+    image: apache/rocketmq:5.3.4
+    command: sh mqbroker -n namesrv:9876 -c /home/rocketmq/broker.conf
+    ports: ["127.0.0.1:10928:10928", "127.0.0.1:10926:10926"]
+    environment:
+      JAVA_OPT_EXT: -server -Xms256m -Xmx512m -Xmn128m
+    volumes: ["./broker.conf:/home/rocketmq/broker.conf:ro", "mq-data:/home/rocketmq/store"]
+    depends_on:
+      namesrv:
+        condition: service_started
+      broker-init:
+        condition: service_completed_successfully
+volumes:
+  mysql-data:
+  audio-data:
+  mq-data:

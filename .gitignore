@@ -1,0 +1,36 @@
+# Build & runtime outputs
+target/
+node_modules/
+dist/
+.maven/
+.data/
+*.log
+
+# Local secrets & IDE files
+.env
+.env.*
+!.env.example
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local interview prep & internal workspace logs (kept locally, not pushed to public GitHub)
+项目简历.md
+面试考前速查卡.md
+项目面试全解.md
+面试资料/
+设计与验收记录.md
+改进历程.md
+改进记录/
+P0-换机验收.md
+验收-私有录音与重启恢复.md
+验收-逐轮语音工作台.md
+逐轮语音训练-下一阶段设计计划.md
+下一阶段设计-反馈与评测闭环.md
+下一阶段设计-证据一致性与可恢复评测.md
+人工复核与冻结样本-操作说明.md
+评测台账与调用归属-操作说明.md
+可恢复评测-操作说明.md
+真人试点与成对评测-操作说明.md

@@ -1,0 +1,452 @@
+[
+  {
+    "id": "volatile-v1",
+    "title": "为什么 volatile 修饰的 count++ 仍会丢更新？",
+    "category": "并发",
+    "checkpoints": [
+      "可见性与原子性",
+      "读改写交错"
+    ],
+    "reference": "volatile 提供可见性和特定有序性，count++ 包含读取、计算、写入。两个线程可读到同一个旧值并写回相同新值，复合操作需要同步或原子操作。",
+    "mistakes": [
+      "volatile 能保证 count++ 原子性"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "两个线程都读到 5，分别加一并写回，最后可能是多少？",
+        "reference": "可能为 6。两个读取发生在写入之前，volatile 不把整组读改写变成原子操作。"
+      },
+      {
+        "id": "solution",
+        "prompt": "如何避免 count++ 丢更新？比较 synchronized 和 AtomicInteger。",
+        "reference": "synchronized 可保护临界区；AtomicInteger 的原子自增保证单次更新。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "多个线程同时扣减最后一件库存，需要保证哪些操作一起完成？",
+      "reference": "检查库存与扣减必须形成原子条件更新，可用锁或带条件的数据库更新，单独用 volatile 不够。"
+    }
+  },
+  {
+    "id": "hashmap-v1",
+    "title": "HashMap 为什么需要同时使用 hashCode 和 equals？",
+    "category": "集合",
+    "checkpoints": [
+      "哈希定位",
+      "相等判定"
+    ],
+    "reference": "hashCode 用于定位桶，冲突时用 equals 判断键是否相等。相等对象必须有相同哈希码，不同对象可能具有相同哈希码。",
+    "mistakes": [
+      "hashCode 相同就代表对象相等"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "两个键 hashCode 相同但 equals 为 false，会覆盖吗？",
+        "reference": "不会因哈希相同而覆盖，它们可以在同一桶共存。"
+      },
+      {
+        "id": "solution",
+        "prompt": "重写 equals 却未重写 hashCode 会发生什么？",
+        "reference": "逻辑相等的键可能落在不同桶，导致查找失败或出现重复逻辑键。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "把对象作为键后修改参与 equals 的字段，为什么可能查不到？",
+      "reference": "字段改变可能改变哈希定位或相等判断，破坏插入时与查找时的一致性。"
+    }
+  },
+  {
+    "id": "arraylist-v1",
+    "title": "ArrayList 扩容为什么可能带来延迟？",
+    "category": "集合",
+    "checkpoints": [
+      "连续数组",
+      "复制成本"
+    ],
+    "reference": "ArrayList 底层使用数组。容量不足时申请更大数组并复制已有引用，单次扩容成本与已有元素数有关，尾部追加通常具有摊还常数成本。",
+    "mistakes": [
+      "每次 add 都会创建新数组"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "容量足够时追加与容量不足时追加有什么不同？",
+        "reference": "容量足够只写入新位置；不足时还要分配更大数组并复制。"
+      },
+      {
+        "id": "solution",
+        "prompt": "已知需要导入十万条记录，如何减少扩容？",
+        "reference": "设置合理初始容量或 ensureCapacity，但应权衡内存，避免过度预分配。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "为什么 ArrayList 在中间插入通常比尾部追加贵？",
+      "reference": "插入位置之后的元素需要移动，成本取决于移动元素数量。"
+    }
+  },
+  {
+    "id": "concurrentmap-v1",
+    "title": "ConcurrentHashMap 的 get 后再 put 一定线程安全吗？",
+    "category": "集合",
+    "checkpoints": [
+      "单操作安全",
+      "复合操作"
+    ],
+    "reference": "线程安全容器保障其单个操作，get 再 put 的组合存在竞争。应选 putIfAbsent、compute 等原子复合操作，并理解回调边界。",
+    "mistakes": [
+      "线程安全容器的任意组合都原子"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "两个线程同时执行缺少键就插入，会发生什么？",
+        "reference": "它们都可能先读到不存在并相继写入，后一写入覆盖前者。"
+      },
+      {
+        "id": "solution",
+        "prompt": "如何实现同一 key 的原子初始化？",
+        "reference": "使用 putIfAbsent 或 computeIfAbsent；回调应短小，避免递归修改同一键。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "用 ConcurrentHashMap 存库存，get 减一再 put 能防超卖吗？",
+      "reference": "不能，仅容器安全不保证检查与扣减整体原子，需要原子计算或外部事务。"
+    }
+  },
+  {
+    "id": "iterator-v1",
+    "title": "遍历 ArrayList 时直接 remove 为什么可能失败？",
+    "category": "集合",
+    "checkpoints": [
+      "结构修改",
+      "迭代器约束"
+    ],
+    "reference": "迭代器记录结构修改计数，外部结构修改可能触发 ConcurrentModificationException。通过迭代器支持的 remove 或合适的批量删除可避免这种误用。",
+    "mistakes": [
+      "fail-fast 能保证并发安全"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "单线程 foreach 内删除元素也可能异常吗？",
+        "reference": "可能，增强 for 使用迭代器，直接修改集合破坏了迭代器预期。"
+      },
+      {
+        "id": "solution",
+        "prompt": "如何安全删除满足条件的元素？",
+        "reference": "使用 Iterator.remove 或 removeIf，跨线程还需合适的同步策略。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "没有抛 ConcurrentModificationException 是否说明并发访问安全？",
+      "reference": "不能，fail-fast 是尽力发现错误，无法作为线程安全保证。"
+    }
+  },
+  {
+    "id": "lru-v1",
+    "title": "如何设计一个容量固定的 LRU 缓存？",
+    "category": "集合",
+    "checkpoints": [
+      "访问顺序",
+      "淘汰"
+    ],
+    "reference": "哈希表负责按键定位，双向链表维护访问顺序，命中移到最近端，超容量淘汰最久未访问节点。并发修改需要共同保护这两种结构。",
+    "mistakes": [
+      "只用 HashMap 就能判断最近访问"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "命中一个老节点之后，它在链表中的位置如何改变？",
+        "reference": "将其摘下并移到最近访问端，更新相邻指针。"
+      },
+      {
+        "id": "solution",
+        "prompt": "为什么哈希表与链表更新要协调？",
+        "reference": "两者不同步会造成丢节点、悬空索引或错误淘汰。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "LRU 与按创建时间到期有什么区别？",
+      "reference": "LRU 根据访问的新旧淘汰，TTL 根据时间到期，两种策略可组合但语义不同。"
+    }
+  },
+  {
+    "id": "threadpool-v1",
+    "title": "线程池队列设置得很大会有什么问题？",
+    "category": "并发",
+    "checkpoints": [
+      "排队延迟",
+      "背压"
+    ],
+    "reference": "有界线程池通过工作线程和队列控制负载。大队列可能隐藏过载并增加等待时间，需结合任务耗时、拒绝策略和监控选择容量。",
+    "mistakes": [
+      "队列越大吞吐必然越高"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "任务到达比处理持续更快，队列会怎样？",
+        "reference": "积压持续增加，延迟和内存占用升高，最终需要拒绝或降载。"
+      },
+      {
+        "id": "solution",
+        "prompt": "队列满时如何处理外部请求？",
+        "reference": "明确拒绝、限流或采用适合场景的背压策略，避免无限堆积。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "每个任务等待外部接口 30 秒，怎样定位请求变慢？",
+      "reference": "拆分排队时间与执行时间，观察活跃线程、队列深度和接口耗时。"
+    }
+  },
+  {
+    "id": "deadlock-v1",
+    "title": "两个线程怎样形成死锁，如何降低风险？",
+    "category": "并发",
+    "checkpoints": [
+      "循环等待",
+      "加锁顺序"
+    ],
+    "reference": "线程分别持有不同锁并等待对方持有的锁形成循环等待。统一加锁顺序、缩短持锁时间或带超时获取锁可以降低风险。",
+    "mistakes": [
+      "把锁换成公平锁就能消除死锁"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "线程一先拿 A 再拿 B，线程二先拿 B 再拿 A，会怎样？",
+        "reference": "若各自已持第一把锁，就可能相互等待而无法继续。"
+      },
+      {
+        "id": "solution",
+        "prompt": "统一按 A 再 B 获取能解决这个循环吗？",
+        "reference": "能打破此处相反顺序造成的循环，但仍需检查其他资源依赖。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "账户转账需要同时锁两个账户，如何选择顺序？",
+      "reference": "按稳定账户标识排序后加锁，所有路径遵守同一顺序。"
+    }
+  },
+  {
+    "id": "cas-v1",
+    "title": "CAS 重试为什么可能浪费 CPU？",
+    "category": "并发",
+    "checkpoints": [
+      "比较交换",
+      "竞争重试"
+    ],
+    "reference": "CAS 比较当前值与期望值，相同才更新。高竞争下失败重试可能频繁发生；需权衡锁、退避与降低共享热点。",
+    "mistakes": [
+      "CAS 永远比锁快"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "多个线程同时基于相同旧值更新，谁能成功？",
+        "reference": "通常只有第一个成功，其他线程要读取新值并重新计算。"
+      },
+      {
+        "id": "solution",
+        "prompt": "高竞争下如何减少无效重试？",
+        "reference": "降低共享、分片、退避或使用合适的锁，依据实测选择。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "值经历 A 到 B 再到 A，普通 CAS 能感知吗？",
+      "reference": "不能仅凭当前值感知，可能需要版本戳应对 ABA。"
+    }
+  },
+  {
+    "id": "future-v1",
+    "title": "CompletableFuture 并行调用外部服务时怎样处理部分失败？",
+    "category": "并发",
+    "checkpoints": [
+      "异常传播",
+      "超时边界"
+    ],
+    "reference": "每个分支应明确超时与异常语义，聚合时决定必需结果与可降级结果。等待超时不必然停止底层网络请求。",
+    "mistakes": [
+      "allOf 会自动忽略失败"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "一个分支失败后，allOf 的结果会怎样？",
+        "reference": "聚合 future 可异常完成，应显式处理异常并检查分支结果。"
+      },
+      {
+        "id": "solution",
+        "prompt": "可选服务失败如何保留主要结果？",
+        "reference": "在该分支做受控降级，记录失败；必需分支失败应显式报告。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "调用者超时后底层 HTTP 请求会自动停止吗？",
+      "reference": "不能假定，应配置 HTTP 超时和适当取消，防止资源继续占用。"
+    }
+  },
+  {
+    "id": "index-v1",
+    "title": "为什么建了索引查询仍然可能很慢？",
+    "category": "数据库",
+    "checkpoints": [
+      "扫描范围",
+      "回表成本"
+    ],
+    "reference": "索引收益取决于选择性、扫描范围、排序和回表等因素。用执行计划与实际耗时定位，索引存在不代表优化器一定选择它。",
+    "mistakes": [
+      "有索引就不会扫描很多行"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "筛选条件命中大部分表记录时，索引一定更快吗？",
+        "reference": "不一定，大范围回表成本可能高于顺序扫描。"
+      },
+      {
+        "id": "solution",
+        "prompt": "如何定位一次慢查询？",
+        "reference": "查看执行计划、扫描行数、索引、排序以及锁等待，并结合真实数据分布。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "只查询联合索引里包含的字段可能有什么好处？",
+      "reference": "覆盖索引可减少回表，但仍要考虑扫描范围与索引维护成本。"
+    }
+  },
+  {
+    "id": "transaction-v1",
+    "title": "数据库事务如何保证一组业务更新一起提交？",
+    "category": "数据库",
+    "checkpoints": [
+      "原子性",
+      "事务边界"
+    ],
+    "reference": "事务使相关数据库更新一起提交或回滚。外部 HTTP 或消息发送通常不自动参与本地数据库事务，需要独立的一致性设计。",
+    "mistakes": [
+      "加了事务注解就能回滚所有外部调用"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "数据库更新成功后发送消息失败，事务能自动撤回已发消息吗？",
+        "reference": "本地事务不能自动回滚消息系统或外部 HTTP 的副作用。"
+      },
+      {
+        "id": "solution",
+        "prompt": "怎样避免数据库提交后丢失待发送事件？",
+        "reference": "同事务写业务数据与 Outbox，后台发送并允许重复，消费者幂等。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "支付接口超时，但对方可能已扣款，应如何重试？",
+      "reference": "使用业务幂等标识并查询处理状态，避免无条件重复产生副作用。"
+    }
+  },
+  {
+    "id": "mvcc-v1",
+    "title": "MVCC 为什么不能代替所有加锁操作？",
+    "category": "数据库",
+    "checkpoints": [
+      "快照读",
+      "写冲突"
+    ],
+    "reference": "MVCC 允许读到一致性版本，减少读写阻塞。并发写入和依赖实时条件的更新仍需锁或条件更新。",
+    "mistakes": [
+      "快照读能防止所有并发写冲突"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "两个事务读到相同库存再各自扣减会怎样？",
+        "reference": "可能出现业务竞争，快照读取本身不保护后续检查与更新。"
+      },
+      {
+        "id": "solution",
+        "prompt": "如何保证库存不足时不再扣减？",
+        "reference": "使用库存大于零的条件更新并检查受影响行数，或合适的锁定读。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "同一事务内普通查询与锁定读是否总读取相同版本？",
+      "reference": "不保证，要区分快照读与当前读并考虑隔离级别。"
+    }
+  },
+  {
+    "id": "pagination-v1",
+    "title": "大偏移量分页为什么变慢？",
+    "category": "数据库",
+    "checkpoints": [
+      "扫描跳过",
+      "游标分页"
+    ],
+    "reference": "LIMIT 大偏移量仍可能扫描并跳过大量记录。按稳定有序且唯一的游标条件继续读取，可减少跳过成本。",
+    "mistakes": [
+      "LIMIT 只读取最终返回的几行"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "第十万页只取十行，数据库可能还要做什么？",
+        "reference": "定位或扫描并跳过前面的大量记录，成本随偏移增大。"
+      },
+      {
+        "id": "solution",
+        "prompt": "按创建时间游标分页为什么需要辅助唯一键？",
+        "reference": "时间可能重复，需要如时间与 ID 的组合保证稳定顺序。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "不断新增数据时，偏移量翻页可能出现什么？",
+      "reference": "页面边界移动，可能重复或漏看，游标和快照语义应明确。"
+    }
+  },
+  {
+    "id": "optimistic-v1",
+    "title": "乐观锁怎样避免旧数据覆盖新数据？",
+    "category": "数据库",
+    "checkpoints": [
+      "版本条件",
+      "冲突处理"
+    ],
+    "reference": "更新携带读取时版本，条件匹配才修改并递增版本。影响行数为零表示冲突，需要重新读取并按业务决定重试。",
+    "mistakes": [
+      "版本字段只用于展示"
+    ],
+    "probes": [
+      {
+        "id": "mechanism",
+        "prompt": "两个请求读到 version=3 后都更新，能同时成功吗？",
+        "reference": "若条件更新正确，第一个改为 4，第二个匹配 3 的更新失败。"
+      },
+      {
+        "id": "solution",
+        "prompt": "更新失败后是否应该原样无限重试？",
+        "reference": "应重新读取并判断操作仍有效，限制重试并报告不可解决的冲突。"
+      }
+    ],
+    "transfer": {
+      "id": "transfer",
+      "prompt": "旧 AI 任务返回时用户已进入下一轮，如何防覆盖？",
+      "reference": "结果提交同时校验任务执行令牌、当前轮次和状态，拒绝失效结果。"
+    }
+  }
+]

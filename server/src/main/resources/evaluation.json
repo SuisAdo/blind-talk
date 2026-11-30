@@ -1,0 +1,370 @@
+[
+  {
+    "id": "volatile-v1-wrong",
+    "questionId": "volatile-v1",
+    "answer": "volatile 能保证 count++ 原子性",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "volatile-v1-correct",
+    "questionId": "volatile-v1",
+    "answer": "volatile 提供可见性和特定有序性，count++ 包含读取、计算、写入。两个线程可读到同一个旧值并写回相同新值，复合操作需要同步或原子操作。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "volatile-v1-uncertain",
+    "questionId": "volatile-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "hashmap-v1-wrong",
+    "questionId": "hashmap-v1",
+    "answer": "hashCode 相同就代表对象相等",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "hashmap-v1-correct",
+    "questionId": "hashmap-v1",
+    "answer": "hashCode 用于定位桶，冲突时用 equals 判断键是否相等。相等对象必须有相同哈希码，不同对象可能具有相同哈希码。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "hashmap-v1-uncertain",
+    "questionId": "hashmap-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "arraylist-v1-wrong",
+    "questionId": "arraylist-v1",
+    "answer": "每次 add 都会创建新数组",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "arraylist-v1-correct",
+    "questionId": "arraylist-v1",
+    "answer": "ArrayList 底层使用数组。容量不足时申请更大数组并复制已有引用，单次扩容成本与已有元素数有关，尾部追加通常具有摊还常数成本。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "arraylist-v1-uncertain",
+    "questionId": "arraylist-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "concurrentmap-v1-wrong",
+    "questionId": "concurrentmap-v1",
+    "answer": "线程安全容器的任意组合都原子",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "concurrentmap-v1-correct",
+    "questionId": "concurrentmap-v1",
+    "answer": "线程安全容器保障其单个操作，get 再 put 的组合存在竞争。应选 putIfAbsent、compute 等原子复合操作，并理解回调边界。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "concurrentmap-v1-uncertain",
+    "questionId": "concurrentmap-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "iterator-v1-wrong",
+    "questionId": "iterator-v1",
+    "answer": "fail-fast 能保证并发安全",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "iterator-v1-correct",
+    "questionId": "iterator-v1",
+    "answer": "迭代器记录结构修改计数，外部结构修改可能触发 ConcurrentModificationException。通过迭代器支持的 remove 或合适的批量删除可避免这种误用。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "iterator-v1-uncertain",
+    "questionId": "iterator-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "lru-v1-wrong",
+    "questionId": "lru-v1",
+    "answer": "只用 HashMap 就能判断最近访问",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "lru-v1-correct",
+    "questionId": "lru-v1",
+    "answer": "哈希表负责按键定位，双向链表维护访问顺序，命中移到最近端，超容量淘汰最久未访问节点。并发修改需要共同保护这两种结构。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "lru-v1-uncertain",
+    "questionId": "lru-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "threadpool-v1-wrong",
+    "questionId": "threadpool-v1",
+    "answer": "队列越大吞吐必然越高",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "threadpool-v1-correct",
+    "questionId": "threadpool-v1",
+    "answer": "有界线程池通过工作线程和队列控制负载。大队列可能隐藏过载并增加等待时间，需结合任务耗时、拒绝策略和监控选择容量。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "threadpool-v1-uncertain",
+    "questionId": "threadpool-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "deadlock-v1-wrong",
+    "questionId": "deadlock-v1",
+    "answer": "把锁换成公平锁就能消除死锁",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "deadlock-v1-correct",
+    "questionId": "deadlock-v1",
+    "answer": "线程分别持有不同锁并等待对方持有的锁形成循环等待。统一加锁顺序、缩短持锁时间或带超时获取锁可以降低风险。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "deadlock-v1-uncertain",
+    "questionId": "deadlock-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "cas-v1-wrong",
+    "questionId": "cas-v1",
+    "answer": "CAS 永远比锁快",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "cas-v1-correct",
+    "questionId": "cas-v1",
+    "answer": "CAS 比较当前值与期望值，相同才更新。高竞争下失败重试可能频繁发生；需权衡锁、退避与降低共享热点。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "cas-v1-uncertain",
+    "questionId": "cas-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "future-v1-wrong",
+    "questionId": "future-v1",
+    "answer": "allOf 会自动忽略失败",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "future-v1-correct",
+    "questionId": "future-v1",
+    "answer": "每个分支应明确超时与异常语义，聚合时决定必需结果与可降级结果。等待超时不必然停止底层网络请求。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "future-v1-uncertain",
+    "questionId": "future-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "index-v1-wrong",
+    "questionId": "index-v1",
+    "answer": "有索引就不会扫描很多行",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "index-v1-correct",
+    "questionId": "index-v1",
+    "answer": "索引收益取决于选择性、扫描范围、排序和回表等因素。用执行计划与实际耗时定位，索引存在不代表优化器一定选择它。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "index-v1-uncertain",
+    "questionId": "index-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "transaction-v1-wrong",
+    "questionId": "transaction-v1",
+    "answer": "加了事务注解就能回滚所有外部调用",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "transaction-v1-correct",
+    "questionId": "transaction-v1",
+    "answer": "事务使相关数据库更新一起提交或回滚。外部 HTTP 或消息发送通常不自动参与本地数据库事务，需要独立的一致性设计。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "transaction-v1-uncertain",
+    "questionId": "transaction-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "mvcc-v1-wrong",
+    "questionId": "mvcc-v1",
+    "answer": "快照读能防止所有并发写冲突",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "mvcc-v1-correct",
+    "questionId": "mvcc-v1",
+    "answer": "MVCC 允许读到一致性版本，减少读写阻塞。并发写入和依赖实时条件的更新仍需锁或条件更新。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "mvcc-v1-uncertain",
+    "questionId": "mvcc-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "pagination-v1-wrong",
+    "questionId": "pagination-v1",
+    "answer": "LIMIT 只读取最终返回的几行",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "pagination-v1-correct",
+    "questionId": "pagination-v1",
+    "answer": "LIMIT 大偏移量仍可能扫描并跳过大量记录。按稳定有序且唯一的游标条件继续读取，可减少跳过成本。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "pagination-v1-uncertain",
+    "questionId": "pagination-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "optimistic-v1-wrong",
+    "questionId": "optimistic-v1",
+    "answer": "版本字段只用于展示",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "WRONG",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "optimistic-v1-correct",
+    "questionId": "optimistic-v1",
+    "answer": "更新携带读取时版本，条件匹配才修改并递增版本。影响行数为零表示冲突，需要重新读取并按业务决定重试。",
+    "expectedProbe": "transfer",
+    "expectedVerdict": "CORRECT",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "optimistic-v1-uncertain",
+    "questionId": "optimistic-v1",
+    "answer": "这个问题我只记得名称，具体过程还不能解释。",
+    "expectedProbe": "mechanism",
+    "expectedVerdict": "UNCERTAIN",
+    "labelStatus": "provisional_requires_human_review"
+  },
+  {
+    "id": "volatile-missing-solution",
+    "questionId": "volatile-v1",
+    "answer": "两个线程读到 5，读和写交错，它们都写回 6。我还不知道怎样解决。",
+    "expectedProbe": "solution",
+    "expectedVerdict": "MISSING",
+    "labelStatus": "provisional_requires_human_review"
+  }
+]

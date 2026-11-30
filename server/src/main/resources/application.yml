@@ -1,0 +1,72 @@
+# 后端公共配置：服务端口、数据库、中间件、录音和外部调用参数。
+# 环境变量由项目启动脚本注入；demo 的覆盖项见 application-demo.yml，配置项职责见 server/README.md。
+server:
+  port: ${PORT:8088}
+  address: ${BIND_ADDRESS:127.0.0.1}
+  shutdown: graceful
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 35s
+  task:
+    scheduling:
+      pool:
+        size: 5
+  profiles:
+    default: demo
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 21MB
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3318/blindtalk?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC}
+    username: ${DB_USER:blindtalk}
+    password: ${DB_PASSWORD:blindtalk-local}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6388}
+      timeout: 1s
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: always
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+blind:
+  worker-enabled: true
+  lease-ms: 180000
+  evaluation-lease-ms: ${EVALUATION_LEASE_MS:180000}
+  evaluation-backoff-ms: ${EVALUATION_BACKOFF_MS:1000}
+  asr-threads: ${ASR_THREADS:2}
+  diagnosis-threads: ${DIAGNOSIS_THREADS:2}
+  recovery-delay-ms: ${RECOVERY_DELAY_MS:5000}
+  shutdown-grace-ms: ${SHUTDOWN_GRACE_MS:20000}
+  outbox-retention-hours: ${OUTBOX_RETENTION_HOURS:168}
+  calls:
+    asr-user: ${ASR_USER_RPM:5}
+    asr-global: ${ASR_GLOBAL_RPM:30}
+    llm-user: ${LLM_USER_RPM:10}
+    llm-global: ${LLM_GLOBAL_RPM:30}
+  ai-mode: ${AI_MODE:remote}
+  daily-call-budget: ${DAILY_CALL_BUDGET:100}
+  llm-url: ${LLM_URL:}
+  llm-key: ${LLM_KEY:}
+  llm-model: ${LLM_MODEL:}
+  asr-url: ${ASR_URL:}
+  asr-key: ${ASR_KEY:}
+  asr-model: ${ASR_MODEL:}
+  ffmpeg: ${FFMPEG:ffmpeg}
+  storage: ${STORAGE:minio}
+  storage-dir: .data/audio
+  minio-url: ${MINIO_URL:http://127.0.0.1:9018}
+  minio-user: ${MINIO_USER:blindtalk}
+  minio-password: ${MINIO_PASSWORD:blindtalk-local-storage}
+  minio-bucket: blindtalk-audio
+  redis-enabled: ${REDIS_ENABLED:true}
+  mq-enabled: ${MQ_ENABLED:true}
+  mq-address: ${MQ_ADDRESS:127.0.0.1:9888}
