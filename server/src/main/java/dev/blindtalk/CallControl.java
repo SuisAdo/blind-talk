@@ -1,12 +1,12 @@
 package dev.blindtalk;
 
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -53,18 +53,18 @@ public class CallControl {
   private final TransactionTemplate tx;
   private final StringRedisTemplate redis;
   private final DatasetPublisher datasets;
+  private final Training training;
+  private final ProviderCircuitBreaker circuitBreaker;
   private final boolean enabled;
   private final int budget, asrUser, llmUser, asrGlobal, llmGlobal;
-  private static final DefaultRedisScript<Long> LIMIT=new DefaultRedisScript<>(
-      "local a=tonumber(redis.call('GET',KEYS[1]) or '0'); local b=tonumber(redis.call('GET',KEYS[2]) or '0'); "
-      +"if a>=tonumber(ARGV[1]) or b>=tonumber(ARGV[2]) then return 0 end; "
-      +"redis.call('INCR',KEYS[1]); redis.call('EXPIRE',KEYS[1],120); redis.call('INCR',KEYS[2]); redis.call('EXPIRE',KEYS[2],120); return 1",Long.class);
-  public CallControl(JdbcTemplate db,TransactionTemplate tx,StringRedisTemplate redis,DatasetPublisher datasets,
+  public CallControl(JdbcTemplate db,TransactionTemplate tx,StringRedisTemplate redis,DatasetPublisher datasets,Training training,
+      ProviderCircuitBreaker circuitBreaker,
       @Value("${blind.redis-enabled:false}") boolean enabled,
       @Value("${blind.daily-call-budget:100}") int budget,
       @Value("${blind.calls.asr-user:5}") int asrUser,@Value("${blind.calls.llm-user:10}") int llmUser,
       @Value("${blind.calls.asr-global:30}") int asrGlobal,@Value("${blind.calls.llm-global:30}") int llmGlobal) {
-    this.db=db;this.tx=tx;this.redis=redis;this.datasets=datasets;this.enabled=enabled;this.budget=budget;
+    this.db=db;this.tx=tx;this.redis=redis;this.datasets=datasets;this.training=training;this.enabled=enabled;this.budget=budget;
+    this.circuitBreaker=circuitBreaker;
     this.asrUser=asrUser;this.llmUser=llmUser;this.asrGlobal=asrGlobal;this.llmGlobal=llmGlobal;
   }
   Execution bind(Map<String,Object> job) { return bindExecution(new Execution(job)); }
@@ -76,10 +76,20 @@ public class CallControl {
   void start(Execution e) {
     e.check();
     if(e.started)return;
-    if(db.update("UPDATE job SET attempts=attempts+1 WHERE id=? AND state='RUNNING' AND lease_token=? AND lease_until>? AND attempts<3",
-        e.job.get("id"),e.job.get("lease_token"),System.currentTimeMillis())!=1)
-      throw new Failure("ATTEMPTS_EXHAUSTED","本阶段执行次数已耗尽");
+    tx.executeWithoutResult(status -> {
+      // 与 Worker 保持 session → job 的加锁顺序。
+      db.queryForMap("SELECT id FROM training_session WHERE id=? FOR UPDATE", e.job.get("session_id"));
+      if(db.update("UPDATE job SET attempts=attempts+1 WHERE id=? AND state='RUNNING' AND lease_token=? AND lease_until>? AND attempts<3",
+          e.job.get("id"),e.job.get("lease_token"),System.currentTimeMillis())!=1)
+        throw new Failure("ATTEMPTS_EXHAUSTED","本阶段执行次数已耗尽");
+      bumpSessionVersion(e);
+    });
     e.started=true;
+  }
+  private void bumpSessionVersion(Execution e) {
+    String session = (String) e.job.get("session_id");
+    db.update("UPDATE training_session SET version=version+1 WHERE id=?", session);
+    training.invalidateUpdatedSession(session);
   }
   static long databaseTime(JdbcTemplate db) {
     return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
@@ -139,15 +149,33 @@ public class CallControl {
     requireContext(e,user,job,provider);
     String hash=requestHash(request);
     long now=System.currentTimeMillis();
-    if(enabled) {
-      boolean asr="ASR".equalsIgnoreCase(provider);
-      String window=String.valueOf(now/60000);
-      Long allowed;
-      try { allowed=redis.execute(LIMIT,List.of("blind:call:"+provider+":"+window+":"+user,
-          "blind:call:"+provider+":"+window+":global"),String.valueOf(asr?asrUser:llmUser),String.valueOf(asr?asrGlobal:llmGlobal)); }
-      catch(RuntimeException ex) { throw new Deferred("LIMITER_UNAVAILABLE",now+5000); }
-      if(!Long.valueOf(1).equals(allowed))throw new Deferred("RATE_LIMITED",(now/60000+1)*60000);
+    var decision = circuitBreaker.tryAcquire(provider, now);
+    if (!decision.permitted()) throw new Deferred("CIRCUIT_OPEN", decision.retryAtMs());
+    var permit = decision.permit();
+    try {
+      if (enabled) limit(user, provider, now);
+      return executeAllowed(e, user, job, provider, model, request, http, hash, now, permit);
+    } finally {
+      circuitBreaker.recordIgnored(permit);
     }
+  }
+
+  private void limit(String user, String provider, long now) {
+    boolean asr = "ASR".equals(provider);
+    String prefix = "blind:tb:{" + provider + "}:";
+    long waitMs;
+    try {
+      waitMs = RedisTokenBucket.waitMs(redis, now, List.of(prefix + "u:{" + user + "}", prefix + "global"),
+          asr ? asrUser : llmUser, asr ? asrGlobal : llmGlobal);
+    } catch (RuntimeException ex) {
+      throw new Deferred("LIMITER_UNAVAILABLE", now + 5000);
+    }
+    if (waitMs > 0) throw new Deferred("RATE_LIMITED", now + Math.max(1000L, waitMs));
+  }
+
+  private String executeAllowed(Execution e, String user, String job, String provider, String model,
+      Request request, OkHttpClient http, String hash, long now, ProviderCircuitBreaker.Permit permit)
+      throws IOException {
     String id=Support.id(),date=Training.today().toString();
     tx.executeWithoutResult(status->{
       if(e.evaluation==null)lockTraining(e,user,job,provider);else lockEvaluation(e,provider);
@@ -157,6 +185,7 @@ public class CallControl {
         throw new Failure("BUDGET_EXHAUSTED","今日调用预算已用完，次日可继续");
       if(e.evaluation==null&&!e.started) {
         if(db.update("UPDATE job SET attempts=attempts+1 WHERE id=? AND attempts<3",job)!=1)throw new Failure("ATTEMPTS_EXHAUSTED","本阶段执行次数已耗尽");
+        bumpSessionVersion(e);
       }
       var c=e.evaluation;
       db.update("INSERT INTO provider_call(id,job_id,provider,started_at,model_name,stage,retry_generation,lease_token,repair_call,result,scope,budget_user_id,eval_run_id,eval_unit_id,eval_attempt_id,request_seq,request_hash) VALUES(?,?,?,?,?,?,?,?,?,'UNKNOWN',?,?,?,?,?,?,?)",
@@ -171,14 +200,22 @@ public class CallControl {
     try {
       e.check();
       try(Response response=call.execute()) {
-      code=response.code();
-      if(!response.isSuccessful()) {
-        outcome="FAILED";
-        if(code==429||code>=500)throw new TemporaryFailure(code);
-        throw new Failure(code==401||code==403?"PROVIDER_CONFIG":"PROVIDER_REJECTED","提供方拒绝请求 HTTP "+code);
+        code=response.code();
+        if(!response.isSuccessful()) {
+          outcome="FAILED";
+          if(code==429||code>=500)throw new TemporaryFailure(code);
+          throw new Failure(code==401||code==403?"PROVIDER_CONFIG":"PROVIDER_REJECTED","提供方拒绝请求 HTTP "+code);
+        }
+        String body=response.body()==null?"":response.body().string();
+        responseHash=Support.hash(body);
+        outcome="SUCCESS";
+        circuitBreaker.recordSuccess(permit);
+        return body;
       }
-        String body=response.body()==null?"":response.body().string();responseHash=Support.hash(body);outcome="SUCCESS";return body;
-      }
+    } catch (IOException ex) {
+      if (ex instanceof TemporaryFailure || !e.lost.get())
+        circuitBreaker.recordUpstreamFailure(permit, System.currentTimeMillis());
+      throw ex;
     } finally {
       e.call=null;
       org.slf4j.LoggerFactory.getLogger(CallControl.class).info("provider_call scope={} jobId={} runId={} unitId={} attemptId={} callId={} provider={} result={} http={}",

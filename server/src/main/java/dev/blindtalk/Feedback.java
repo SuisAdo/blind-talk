@@ -30,9 +30,10 @@ public class Feedback {
   private final JdbcTemplate db;
   private final TransactionTemplate tx;
   private final Catalog catalog;
+  private final ReadCache readCache;
 
-  public Feedback(JdbcTemplate db, TransactionTemplate tx, Catalog catalog) {
-    this.db=db; this.tx=tx; this.catalog=catalog;
+  public Feedback(JdbcTemplate db, TransactionTemplate tx, Catalog catalog, ReadCache readCache) {
+    this.db=db; this.tx=tx; this.catalog=catalog; this.readCache=readCache;
   }
 
   /** Object keys are ordered, array order and every original string are preserved. */
@@ -76,13 +77,13 @@ public class Feedback {
   }
 
   public void enrich(String user, String session, List<Map<String,Object>> turns) {
-    var evidence=db.queryForList("SELECT * FROM training_turn WHERE session_id=? ORDER BY turn_number",session);
     var summaries=db.queryForList("SELECT * FROM training_feedback WHERE user_id=? AND session_id=? ORDER BY created_at DESC,id DESC LIMIT 100",user,session);
-    for(var turn:turns) {
-      int number=((Number)turn.get("turn_number")).intValue();
-      var actual=evidence.stream().filter(t->turn.get("id").equals(t.get("id"))).findFirst().orElseThrow();
-      var next=evidence.stream().filter(t->((Number)t.get("turn_number")).intValue()==number+1).findFirst().orElse(null);
-      turn.put("feedbackTargets",targets(actual,next));
+    for(int i=0;i<turns.size();i++) {
+      var turn=turns.get(i);
+      var next=i+1<turns.size()?turns.get(i+1):null;
+      if(next!=null && ((Number)next.get("turn_number")).intValue()!=((Number)turn.get("turn_number")).intValue()+1)
+        next=null;
+      turn.put("feedbackTargets",targets(turn,next));
       turn.put("feedbacks",summaries.stream().filter(f->f.get("turn_id").equals(turn.get("id"))).map(this::summary).toList());
     }
   }
@@ -157,6 +158,7 @@ public class Feedback {
         db.update("INSERT INTO feedback_snapshot(feedback_id,schema_version,source_hash,payload) VALUES(?,?,?,?)",id,SCHEMA,Support.hash(payload),payload);
         event(id,user,"CREATED",null,0,Map.of("allowEvaluation",Boolean.TRUE.equals(in.allowEvaluation())),now);
         db.update("UPDATE training_session SET version=version+1 WHERE id=?",sessionId);
+        readCache.invalidateSessionAfterCommit(sessionId,((Number)current.get("version")).longValue()+1);
         return new Submission(true,detail(user,id));
       });
     } catch(DuplicateKeyException e) {
@@ -199,7 +201,8 @@ public class Feedback {
     if(in==null || in.version()<0 || in.allowEvaluation()==null)throw Support.bad("许可版本无效");
     var initial=owned(user,id);
     return tx.execute(status->{
-      session(user,(String)initial.get("session_id"));
+      String sessionId=(String)initial.get("session_id");
+      var current=session(user,sessionId);
       var row=db.queryForMap("SELECT * FROM training_feedback WHERE id=? AND user_id=? FOR UPDATE",id,user);
       long version=((Number)row.get("version")).longValue();
       if(version!=in.version())throw Support.conflict("反馈状态已变化，请刷新后再操作");
@@ -211,7 +214,8 @@ public class Feedback {
           for(var item:db.queryForList("SELECT release_id FROM dataset_item WHERE feedback_id=? ORDER BY release_id",id))
             db.update("INSERT INTO dataset_withdrawal(id,release_id,feedback_id,permission_revision,reason,created_at) VALUES(?,?,?,?,'PERMISSION_REVOKED',?)",Support.id(),item.get("release_id"),id,permission,System.currentTimeMillis());
         }
-        db.update("UPDATE training_session SET version=version+1 WHERE id=?",row.get("session_id"));
+        db.update("UPDATE training_session SET version=version+1 WHERE id=?",sessionId);
+        readCache.invalidateSessionAfterCommit(sessionId,((Number)current.get("version")).longValue()+1);
       }
       return detail(user,id);
     });

@@ -38,6 +38,19 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 blind:
+  api-rate-rpm: ${API_RATE_RPM:30}
+  circuit:
+    enabled: ${CIRCUIT_ENABLED:true}
+    window-size: ${CIRCUIT_WINDOW_SIZE:10}
+    minimum-calls: ${CIRCUIT_MINIMUM_CALLS:5}
+    failure-rate-threshold: ${CIRCUIT_FAILURE_RATE_THRESHOLD:0.5}
+    open-duration-ms: ${CIRCUIT_OPEN_DURATION_MS:30000}
+    half-open-probes: ${CIRCUIT_HALF_OPEN_PROBES:2}
+  cache-enabled: ${CACHE_ENABLED:true}
+  cache:
+    session-ttl-sec: ${SESSION_CACHE_TTL_SEC:30}
+    token-ttl-sec: ${TOKEN_CACHE_TTL_SEC:30}
+    question-ttl-sec: ${QUESTION_CACHE_TTL_SEC:300}
   worker-enabled: true
   lease-ms: 180000
   evaluation-lease-ms: ${EVALUATION_LEASE_MS:180000}

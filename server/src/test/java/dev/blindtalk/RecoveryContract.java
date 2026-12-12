@@ -239,8 +239,8 @@ abstract class RecoveryContract extends EvaluationContract {
 
   @Test void rateWaitDoesNotSpendBudgetOrTemporaryRetryCount() throws Exception {
     String text="我还不清楚原子性";var s=source(text);var l=ledger(s);
-    var denied=org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class,invocation->0L);
-    var control=new CallControl(db,tx,denied,publishedDatasets,true,100,5,10,30,30);
+    var denied=org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class,invocation->1_000L);
+    var control=new CallControl(db,tx,denied,publishedDatasets,training,circuitBreaker,true,100,5,10,30,30);
     try(var http=new HttpFixture(text)) {
       var runner=new EvaluationSingleRound(l,http.remote(control),control);var run=runner.create(user,plan(s,4));String id=(String)run.get("id");
       runner.resume(user,id,true);assertThat(usage(user)).isZero();assertThat(http.calls).hasValue(0);

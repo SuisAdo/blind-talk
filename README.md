@@ -1,16 +1,17 @@
 # BlindTalk · 盲讲训练场
 
 > **合上答案，用自己的话讲一遍。**
-> 面向 Java 后端面试准备的 AI 多轮语音训练平台 —— 聚焦高延迟外部调用下的**并发一致性、InnoDB 死锁治理、租约执行权、线程池隔离、Redis Lua 限流与 `SmartLifecycle` 优雅停机恢复**。
+> 面向 Java 后端面试准备的 AI 多轮语音训练平台 —— 聚焦高并发读链路与高延迟外部调用下的**多级缓存与版本化防脏写、并发一致性、InnoDB 死锁治理、租约执行权、Lua 令牌桶与上游熔断、以及 `SmartLifecycle` 优雅停机恢复**。
 
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot 3.5.9](https://img.shields.io/badge/Spring%20Boot-3.5.9-brightgreen)
 ![MySQL 8.0](https://img.shields.io/badge/MySQL-8.0-blue)
+![Caffeine](https://img.shields.io/badge/Caffeine-L1%20Cache-yellow)
 ![Redis 7.4](https://img.shields.io/badge/Redis-7.4-red)
 ![RocketMQ 5.3](https://img.shields.io/badge/RocketMQ-5.3-blueviolet)
 ![MinIO](https://img.shields.io/badge/MinIO-Private%20Audio-C72E49)
 ![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883)
-![Tests 179 Passing](https://img.shields.io/badge/Tests-179%20Passing%20%7C%200%20Deadlocks-success)
+![Tests 196 Passing](https://img.shields.io/badge/Tests-196%20Passing%20%7C%200%20Deadlocks-success)
 
 ---
 
@@ -35,11 +36,17 @@
 
 ```mermaid
 flowchart LR
-    Client["Vue 3 工作台<br/>HTTP + SSE"] --> API["Api / Auth<br/>鉴权与入口限流"]
+    Client["Vue 3 工作台<br/>HTTP + SSE"] --> API["Api / Auth<br/>Lua 令牌桶 + 缓存鉴权"]
+
+    subgraph ReadPath["高并发读链路"]
+        API --> ReadCache["ReadCache<br/>Caffeine L1 + Redis L2<br/>Single-flight + 版本单调 Lua"]
+        ReadCache -. "miss -> RR 只读快照" .-> MySQL
+    end
 
     subgraph Sync["受理短事务 · 202"]
         API --> Training["Training<br/>FOR UPDATE / version<br/>requestId 幂等"]
         Training --> MySQL[("MySQL 8.0<br/>Flyway V1-V9")]
+        Training -. "afterCommit PubSub 失效 L1" .-> ReadCache
     end
 
     subgraph Async["异步调度与执行"]
@@ -49,14 +56,14 @@ flowchart LR
         MQ --> Worker["Worker<br/>SynchronousQueue 池<br/>心跳自隔离 + SmartLifecycle"]
     end
 
-    subgraph Guard["调用治理与存储"]
-        Worker --> CallControl["CallControl<br/>Redis Lua 限流<br/>MySQL 预算事务"]
+    subgraph Guard["调用韧性与存储"]
+        Worker --> CallControl["CallControl<br/>滑窗熔断 + 双令牌桶 Lua<br/>MySQL 预算事务"]
         CallControl --> Providers["Providers<br/>ASR / LLM + 引文校验"]
         API --> Audio["AudioStorage<br/>MinIO 私有桶 + 状态机"]
         Worker --> Audio
     end
 
-    Worker --> Events["Events / Redis PubSub<br/>版本化 SSE 快照"]
+    Worker --> Events["Events / Redis PubSub<br/>跨实例快照推送"]
     Events --> Client
 ```
 
@@ -103,12 +110,13 @@ sequenceDiagram
 
 | 模块 | 解决的工程问题与核心机制 | 源码入口 |
 | --- | --- | --- |
+| **高并发读链路与多级缓存** | 拆除 `Training.snapshot()` 读行锁，改为 MySQL `REPEATABLE READ` 无锁一致性快照读；引入 **Caffeine L1 + Redis L2 多级缓存**（覆盖题库、访问令牌与会话快照）、进程内 **Single-flight** 防击穿、短 TTL 负缓存防穿透与随机 TTL 防雪崩；基于会话单调 `version` 以 **Redis `ver/min_ver` 双 Lua 脚本**拒绝旧读脏写，全部写路径在 **`afterCommit`** 推进水位并经 Pub/Sub 跨实例失效 L1。 | [`ReadCache.java`](server/src/main/java/dev/blindtalk/ReadCache.java)<br>[`Training.java`](server/src/main/java/dev/blindtalk/Training.java) |
 | **轮次并发控制与幂等** | 以 MySQL `SELECT FOR UPDATE` 行锁、`version` 乐观校验、`(user_id, request_id)` 联合唯一索引及 SHA-256 内容指纹区分超时重发与双端并发；短事务原子提交诊断、下一轮与会话游标，防止跳轮或重复推进。 | [`Training.java`](server/src/main/java/dev/blindtalk/Training.java) |
 | **Outbox 死锁治理与可靠投递** | 基于 RocketMQ 双阶段 Topic 与事务 Outbox 解耦 ASR/诊断；定位并根除原批量子查询 `UPDATE outbox ... EXISTS (SELECT ... FROM job)` 与阶段事务反向加锁导致的 InnoDB 死锁，改为**无锁读 `LEFT JOIN` + 按主键单行跳过/领取**、令牌回写、指数退避（上限 60s）与 7 天按主键分批清理。 | [`Messaging.java`](server/src/main/java/dev/blindtalk/Messaging.java) |
 | **租约执行权与优雅停机** | MySQL 条件更新领取 + UUID `lease_token` + 独立心跳池（`lease/3` 续租与独立查询超时），更新 0 行明确失权、异常且 `now + interval >= leaseUntil` 时本地自隔离（`fenced`）取消在途 HTTP；ASR 落库为 Checkpoint 供重试复用；实现 **`SmartLifecycle`（`DEFAULT_PHASE - 4096`，Tomcat 停流后、HikariPool 关闭前）**，宽限期排空后取消在途请求并事务释放租约（`SHUTDOWN_RELEASED`，不额外消耗 `attempts`）。 | [`Worker.java`](server/src/main/java/dev/blindtalk/Worker.java) |
-| **双阶段线程池与容量保护** | ASR 与诊断分别配置 `ThreadPoolExecutor` + `SynchronousQueue` + `AbortPolicy` 隔离每实例并发，拒绝后由持久化作业扫描兜底；限流等待落库释放线程；OkHttp 配置多级超时（10s/40s/45s）并禁用连接失败自动重试。 | [`Worker.java`](server/src/main/java/dev/blindtalk/Worker.java)<br>[`Providers.java`](server/src/main/java/dev/blindtalk/Providers.java) |
-| **Redis Lua 限流与预算归属** | 单条 Lua 脚本原子校验用户级 / 全局级固定窗口，统一保护 ASR、LLM 与修复调用；MySQL 短事务内以条件更新同步预占用户每日额度与评测运行上限，结合 `TRAINING` / `EVALUATION` 互斥约束与复合外键（V7）防止预算穿透和归属错配。 | [`CallControl.java`](server/src/main/java/dev/blindtalk/CallControl.java) |
-| **私有录音生命周期与跨实例恢复** | MinIO 私有桶授权回听，上传按 `(user_id, request_id)` + SHA-256 指纹与租约去重；通过 MySQL 行锁、`UPLOADING`/`READY`/`CLEANING`/`DELETED` 状态互斥与 `V9` `training_turn(audio_id)` 索引协调引用与 24h 残留清理；Redis Pub/Sub + 独立有界通知池 + SSE 版本化快照保障断线刷新无损恢复；Micrometer 暴露投递、冲突、接管、失权、停机释放与时钟偏差指标。 | [`AudioStorage.java`](server/src/main/java/dev/blindtalk/AudioStorage.java)<br>[`Events.java`](server/src/main/java/dev/blindtalk/Events.java)<br>[`ReliabilityMetrics.java`](server/src/main/java/dev/blindtalk/ReliabilityMetrics.java) |
+| **双阶段线程池与容量保护** | ASR 与诊断分别配置 `ThreadPoolExecutor` + `SynchronousQueue` + `AbortPolicy` 隔离每实例并发，拒绝后由持久化作业扫描兜底；限流/熔断等待落库释放线程；OkHttp 配置多级超时（10s/40s/45s）并禁用连接失败自动重试。 | [`Worker.java`](server/src/main/java/dev/blindtalk/Worker.java)<br>[`Providers.java`](server/src/main/java/dev/blindtalk/Providers.java) |
+| **Lua 原子令牌桶、上游熔断与预算归属** | 单脚本 `1/60000` 整数计量 **Redis Lua 令牌桶**（入口单桶 + 上游 `{ASR}`/`{LLM}` 同槽双桶，拒绝不扣原值并返回精确退避毫秒）；按提供方维护纯 Java 环形滑窗 **三态熔断器（`CLOSED/HALF_OPEN/OPEN` + 代次隔离）**，503 熔断在预算与 `attempts` 前直接 `CIRCUIT_OPEN` 退避释线程；MySQL 短事务条件预占日额度并以 CHECK 互斥与复合外键固定调用归属。 | [`CallControl.java`](server/src/main/java/dev/blindtalk/CallControl.java)<br>[`RedisTokenBucket.java`](server/src/main/java/dev/blindtalk/RedisTokenBucket.java)<br>[`ProviderCircuitBreaker.java`](server/src/main/java/dev/blindtalk/ProviderCircuitBreaker.java) |
+| **私有录音生命周期与跨实例恢复** | MinIO 私有桶授权回听，上传按 `(user_id, request_id)` + SHA-256 指纹与租约去重；通过 MySQL 行锁、`UPLOADING`/`READY`/`CLEANING`/`DELETED` 状态互斥与 `V9` `training_turn(audio_id)` 索引协调引用与 24h 残留清理；Redis Pub/Sub + 独立有界通知池 + SSE 版本化快照保障断线刷新无损恢复；Micrometer 暴露投递、冲突、缓存、熔断、失权与时钟偏差指标。 | [`AudioStorage.java`](server/src/main/java/dev/blindtalk/AudioStorage.java)<br>[`Events.java`](server/src/main/java/dev/blindtalk/Events.java)<br>[`ReliabilityMetrics.java`](server/src/main/java/dev/blindtalk/ReliabilityMetrics.java) |
 
 ---
 
@@ -141,12 +149,29 @@ sequenceDiagram
 
 > **声明**：所有结果均基于本机与可控容器/替身环境实测，标注具体前置条件，**不代表线上生产吞吐、生产 SLA 或大模型整体准确率提升结论**。
 
+### 1. 双实例 Before vs After 调优实测对比（`scripts/bench-cluster.mjs`）
+
+> 本机 Docker `MySQL 8.0.44 + Redis 7.4 + RocketMQ 5.3.4` + 固定 80ms 可控 HTTP 替身，2 台实例（`:8188`/`:8189`），完全相同参数（15s 混合读写：12 活跃会话 + 12 条 SSE 长连接 + 24 路并发读 + 持续写提交）：
+
+| 观测指标 | Before（去读锁与多级缓存前） | After（多级缓存 + 令牌桶 + 熔断后） | 实测变化 |
+| --- | --- | --- | --- |
+| **读快照 QPS / 总完成量** | 117.6 req/s（1,764 次） | **848.0 req/s（12,720 次）** | **7.21×（+621%）** |
+| **读快照延迟 p50 / p95 / p99** | 161.0 / **384.3** / 535.3 ms | 15.8 / **72.9** / 123.9 ms | **p50 -90.2%，p95 -81.0%，p99 -76.9%** |
+| **题库读 QPS / p95** | 29.4 req/s / 168.9 ms | **212.0 req/s / 34.7 ms** | **7.21×，p95 -79.5%** |
+| **写提交完成量 / p95** | 49 单 / 679.0 ms | **63 单 / 422.2 ms** | **+28.6%，写 p95 -37.8%** |
+| **MySQL `Innodb_row_lock_waits`** | 1,216 次 | **62 次** | **-94.9%** |
+| **MySQL `Innodb_row_lock_time`** | 77,427 ms（77.4s） | **1,723 ms（1.7s）** | **-97.8%** |
+| **MySQL `Com_select`** | 16,831 条 | **4,586 条** | **-72.8%（单读请求 SQL -96.2%）** |
+| **缓存命中 / 击穿合并 / 脏写拦截** | — | 命中率 **90.7%** · Single-flight **2,496 次** · `stale_rejected` **90 次** | 0 错误，跨实例零旧版本脏读 |
+
+### 2. 全量回归与故障演练矩阵
+
 | 验证项 | 实测结果 | 实验范围与复现入口 |
 | --- | --- | --- |
-| **全量自动化契约与单测** | **179 项全部通过**（0 失败 / 0 错误 / 0 跳过），全量日志死锁 **0** | H2 82 + Testcontainers MySQL 8.0.44 82 + 规则单测 11 + 续租自隔离单测 1 + 真实本机 MinIO 3（`scripts/server.ps1 -Test`） |
-| **MySQL Outbox 并发死锁前后对照** | 修改前 **5.53s 稳定复现 `Deadlock found`** → 修改后 **0 死锁、0 锁冲突** | 4 写线程高频推进阶段 + 1 扫描线程紧密轮询 5s（`MySqlTrainingTest#outboxScanAndStageTransitionsDoNotDeadlock`） |
-| **进程级优雅停机与重启恢复** | 30s 租约重启恢复 **`28.36s` → `5.51s`**（服务就绪后 **15ms** 完成） | 独立 H2 + 本机可控 HTTP 桩，30s 租约、3s 宽限期（`node scripts/verify-graceful-shutdown.mjs`） |
-| **并发受理基准（受控替身）** | 30 路并发受理 **p95 83ms**，完成 p95 12.95s | 本机 MySQL + Redis + RocketMQ + 固定 120ms HTTP 替身（`node scripts/load.mjs`，11-07 基线） |
+| **全量自动化契约与单测** | **196 项执行通过**（0 失败 / 0 错误 / 0 死锁） | H2 88 + Testcontainers MySQL 8.0.44 88 + 规则 11 + 熔断单测 5 + 真实 Docker Redis 令牌桶 2 & 缓存失效 1 + 续租 1（另真实本机 MinIO 3 项已在既有基线验收） |
+| **上游 503 熔断与令牌桶验证** | 4 次 503 触发 `OPEN`，打开期 **`callsWhileOpen=0`、`attempts=0`**，冷却后自动半开自愈 `CLOSED` | 双实例 `scripts/bench-cluster.mjs --label after` + `ResilienceAndCacheContract` + `RedisTokenBucketTest` |
+| **MySQL Outbox 并发死锁前后对照** | 修改前 **5.53s 稳定复现 `Deadlock found`** → 修改后 **0 死锁** | 4 写线程高频推进阶段 + 1 扫描线程紧密轮询 5s（`MySqlTrainingTest#outboxScanAndStageTransitionsDoNotDeadlock`） |
+| **进程级优雅停机与重启恢复** | 30s 租约重启恢复 **`28.36s` → `5.51s`**（新包回归 4.88s 干净退出、就绪后 **38ms** 恢复） | 独立 H2 + 本机可控 HTTP 桩，30s 租约、3s 宽限期（`node scripts/verify-graceful-shutdown.mjs`） |
 | **转写 Checkpoint 强杀恢复** | 强杀重启后 **ASR 仅执行 1 次**，仅生成一个下一轮 | 独立库 + 受控桩强杀验证转写复用与过期执行者拒写（`node scripts/verify-recovery.mjs`） |
 
 ---
@@ -210,7 +235,7 @@ pwsh -File scripts/server.ps1 -Mode full
 ```text
 blind-talk/
 ├─ server/                         Java 21 + Spring Boot 3.5.9 后端工程
-│  ├─ README.md                    后端 35 个源码文件、11 个测试与 V1-V9 迁移逐文件导航
+│  ├─ README.md                    后端 39 个源码文件、16 个测试与 V1-V9 迁移逐文件导航
 │  ├─ pom.xml                      Maven 依赖与打包配置
 │  └─ src/
 │     ├─ main/java/dev/blindtalk/  核心业务、并发事务、Outbox、Worker、限流与评测实现

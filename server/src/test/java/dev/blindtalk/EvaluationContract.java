@@ -36,7 +36,7 @@ abstract class EvaluationContract extends QualityContract {
   class HttpFixture implements AutoCloseable {
     final HttpServer server;final AtomicInteger calls=new AtomicInteger();final AtomicReference<JsonNode> last=new AtomicReference<>();
     java.util.function.IntFunction<String> response;
-    java.util.function.IntConsumer effect=n->{};int status=200;boolean disconnect;
+    java.util.function.IntConsumer effect=n->{};volatile int status=200;boolean disconnect;
     HttpFixture(String text) throws Exception {
       response=n->body(text);server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
       server.createContext("/chat",exchange->{
@@ -251,7 +251,7 @@ abstract class EvaluationContract extends QualityContract {
     String text="我还不清楚原子性";var s=source(text);var l=ledger(s);
     var unavailable=org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class,
         invocation->{throw new IllegalStateException("ENGINEERING_FIXTURE limiter unavailable");});
-    var control=new CallControl(db,tx,unavailable,publishedDatasets,true,100,5,10,30,30);
+    var control=new CallControl(db,tx,unavailable,publishedDatasets,training,circuitBreaker,true,100,5,10,30,30);
     try(var http=new HttpFixture(text)) {
       var runner=new EvaluationSingleRound(l,http.remote(control),control);var run=runner.create(user,plan(s,4));
       var done=runner.execute(user,(String)run.get("id"),unit(run),true);

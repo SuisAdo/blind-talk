@@ -12,11 +12,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * Testcontainers 真实 MySQL 下的业务契约测试入口，运行与 H2 相同的契约链。
  * 需要 Docker；未提供 Docker 而跳过不能算真实 MySQL 验证通过。
  */
-@SpringBootTest(properties = "blind.worker-enabled=false")
+@SpringBootTest(properties = {"blind.worker-enabled=false", "blind.circuit.open-duration-ms=3000"})
 @ActiveProfiles("demo")
 @Testcontainers(disabledWithoutDocker = true)
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
-class MySqlTrainingTest extends ReliabilityContract {
+class MySqlTrainingTest extends ResilienceAndCacheContract {
   @Container static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0.44");
 
   @DynamicPropertySource

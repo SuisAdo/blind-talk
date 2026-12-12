@@ -10,7 +10,6 @@ import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -45,11 +44,7 @@ public class Api {
   private final Feedback feedback;
   private final StringRedisTemplate redis;
   private final boolean redisEnabled;
-  private static final DefaultRedisScript<Long> LIMIT =
-      new DefaultRedisScript<>(
-          "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end;"
-              + " return n",
-          Long.class);
+  private final int apiRateRpm;
 
   public Api(
       Auth auth,
@@ -60,7 +55,8 @@ public class Api {
       Providers providers,
       Feedback feedback,
       StringRedisTemplate redis,
-      @Value("${blind.redis-enabled:false}") boolean enabled) {
+      @Value("${blind.redis-enabled:false}") boolean enabled,
+      @Value("${blind.api-rate-rpm:30}") int apiRateRpm) {
     this.auth = auth;
     this.training = training;
     this.catalog = catalog;
@@ -70,6 +66,7 @@ public class Api {
     this.feedback = feedback;
     this.redis = redis;
     this.redisEnabled = enabled;
+    this.apiRateRpm = apiRateRpm;
   }
 
   @PostMapping("/auth/register")
@@ -90,18 +87,6 @@ public class Api {
   @GetMapping("/questions")
   public Object questions(@RequestHeader(value = "Authorization", required = false) String token) {
     auth.user(token);
-    if (redisEnabled)
-      try {
-        String cached = redis.opsForValue().get("blind:questions:v1");
-        if (cached != null) return Support.read(cached, List.class);
-        var result = catalog.list();
-        redis
-            .opsForValue()
-            .set("blind:questions:v1", Support.json(result), java.time.Duration.ofMinutes(5));
-        return result;
-      } catch (RuntimeException ignored) {
-        /* MySQL remains authoritative. */
-      }
     return catalog.list();
   }
 
@@ -241,13 +226,13 @@ public class Api {
 
   private void limit(String user) {
     if (!redisEnabled) return;
-    Long count;
+    long waitMs;
     try {
-      count = redis.execute(LIMIT, List.of("blind:rate:" + user));
+      waitMs = RedisTokenBucket.waitMs(redis, System.currentTimeMillis(), List.of("blind:tb:api:{" + user + "}"), apiRateRpm);
     } catch (RuntimeException e) {
       throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "限流服务暂不可用，请稍后重试");
     }
-    if (count != null && count > 30)
+    if (waitMs > 0)
       throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "请求过于频繁，请稍后重试");
   }
 }

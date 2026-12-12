@@ -70,8 +70,15 @@
 | | `RECOVERY_DELAY_MS` | `5000` | 数据库补偿扫描周期（毫秒） |
 | | `SHUTDOWN_GRACE_MS` | `20000` | `SmartLifecycle` 优雅停机排空宽限期（毫秒）；超时后取消在途 HTTP 并事务释租约 |
 | | `OUTBOX_RETENTION_HOURS` | `168` | 已投递 Outbox 记录保留时长（默认 7 天），按主键分批清理 |
-| 限流与预算 | `ASR_USER_RPM` / `ASR_GLOBAL_RPM` | `5` / `30` | ASR 外部请求每分钟用户级 / 全局级固定窗口上限 |
-| | `LLM_USER_RPM` / `LLM_GLOBAL_RPM` | `10` / `30` | LLM（含修复调用）每分钟用户级 / 全局级固定窗口上限 |
+| 读链路缓存 | `CACHE_ENABLED` | `true` | 启用 Caffeine L1 + Redis L2 多级缓存、Single-flight 与版本单调 Lua 防脏写 |
+| | `SESSION_CACHE_TTL_SEC` / `TOKEN_CACHE_TTL_SEC` / `QUESTION_CACHE_TTL_SEC` | `30` / `30` / `300` | 会话快照、访问令牌与题库缓存基础 TTL（秒；Redis 写入附加随机抖动） |
+| 限流与预算 | `API_RATE_RPM` | `30` | 入口按用户限流，每分钟补充数同时为桶容量 |
+| | `ASR_USER_RPM` / `ASR_GLOBAL_RPM` | `5` / `30` | ASR 用户桶和全局桶的容量与每分钟补充数 |
+| | `LLM_USER_RPM` / `LLM_GLOBAL_RPM` | `10` / `30` | LLM（含修复调用）用户桶和全局桶的容量与每分钟补充数 |
+| 上游熔断 | `CIRCUIT_ENABLED` | `true` | 启用实例内、按提供方独立的熔断器 |
+| | `CIRCUIT_WINDOW_SIZE` / `CIRCUIT_MINIMUM_CALLS` | `10` / `5` | 滑窗样本数与判断故障率的最小样本数 |
+| | `CIRCUIT_FAILURE_RATE_THRESHOLD` | `0.5` | 打开熔断器的故障率阈值 |
+| | `CIRCUIT_OPEN_DURATION_MS` / `CIRCUIT_HALF_OPEN_PROBES` | `30000` / `2` | 冷却毫秒数与半开要求的成功探针数 |
 | | `DAILY_CALL_BUDGET` | `100` | 单用户每日外部调用额度上限（训练与评测同事务共享预占） |
 | 离线评测 | `EVALUATION_LEASE_MS` / `EVALUATION_BACKOFF_MS` | `180000` / `1000` | 评测运行租约时长与 429/5xx 自动退避基数 |
 
@@ -86,6 +93,8 @@
 | 故障场景 | 后端机制 | 验证入口 | 通过条件 |
 | --- | --- | --- | --- |
 | 超时重发与双端并发提交 | `(user_id, request_id)` 唯一键 + SHA-256 请求指纹 + 会话 `SELECT FOR UPDATE` 与 `version` 校验 | `TrainingContract` / `scripts/smoke.mjs` | 相同重发复用原作业；不同内容或旧版本返回 `409`，只推进一次 |
+| 高并发读锁竞争与旧缓存脏写 | 对外快照改为 MySQL `REPEATABLE READ` 无锁读；Caffeine L1 + Redis L2 + Single-flight + `ver/min_ver` 版本单调 Lua + `afterCommit` Pub/Sub 跨实例失效 | `ReadCacheContract` / `ReadCacheRedisTest` / `scripts/bench-cluster.mjs` | 持写锁时不阻塞冷读；双实例压测读 QPS 7.21×、行锁等待 -94.9%，实测拦截 90 次旧缓存脏写 |
+| 上游 503 故障与令牌桶边界突刺 | `ProviderCircuitBreaker` 环形滑窗三态熔断（`CIRCUIT_OPEN` 退避不扣预算/尝试）+ `RedisTokenBucket` `1/60000` 整数计量单/双桶 Lua | `CircuitBreakerTest` / `RedisTokenBucketTest` / `ResilienceAndCacheContract` / `scripts/bench-cluster.mjs` | 4 次 503 触发熔断后 `callsWhileOpen=0, attempts=0` 且半开自愈；令牌桶精准毫秒补充、拒绝不扣原值 |
 | Outbox 扫描与阶段事务死锁 | 删去子查询批量更新，改为无锁读 `LEFT JOIN job` 后严格按主键单行跳过/领取，单行冲突不中断整批 | `ReliabilityContract#outboxScanAndStageTransitionsDoNotDeadlock` | MySQL 并发压力用例（4 写 + 1 扫描）修改前 5.53s 复现 `Deadlock found`，修改后 0 死锁 |
 | 转写完成后进程强杀 | 转写产物与阶段更新同事务落库形成 Checkpoint，租约过期或重启后从 `DIAGNOSE` 接续 | `TrainingContract` / `scripts/verify-recovery.mjs` | 重启恢复不重跑 ASR，仅重新执行诊断且只生成一个下一轮 |
 | 旧执行者迟到写回与续租异常 | 写入前核对 `lease_token`、`lease_until` 与当前轮；续租 0 行明确失权，异常且 `now + interval >= leaseUntil` 本地自隔离 | `LeaseFencingTest` / `TrainingContract` | 失权立即取消在途 HTTP，迟到结果被拒写，无双推进 |
@@ -114,9 +123,11 @@ cd server
 ./mvnw test
 ```
 
-若本机额外运行了真实 MinIO 测试服务（默认 `127.0.0.1:9018`），可开启真实 MinIO 集成测试（3 项）：
+若本机额外运行了真实 Redis（默认 `127.0.0.1:6388`）或真实 MinIO 测试服务（默认 `127.0.0.1:9018`），可一并开启对应真实中间件集成测试：
 
 ```powershell
+$env:READ_CACHE_TEST_REDIS_PORT = '6388'
+$env:TOKEN_BUCKET_TEST_REDIS_PORT = '6388'
 $env:MINIO_INTEGRATION = 'true'
 pwsh -File scripts/server.ps1 -Test
 ```
@@ -137,6 +148,9 @@ node scripts/verify-graceful-shutdown.mjs
 
 # 4. 进程强杀转写 Checkpoint 恢复与存储切换验证（需先打包并启动完整模式依赖）
 node scripts/verify-recovery.mjs
+
+# 5. 双实例混合读写、跨实例 SSE/缓存失效、停机接管与令牌桶/熔断验收（需 Docker compose 运行 mysql/redis/rocketmq）
+node scripts/bench-cluster.mjs --label after --jar server/target/blind-talk-0.1.0.jar --out .data/perf/after-result.json
 ```
 
 ---

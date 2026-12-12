@@ -1,6 +1,7 @@
 package dev.blindtalk;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.springframework.boot.ApplicationArguments;
@@ -48,13 +49,16 @@ public class Catalog implements ApplicationRunner {
       Probe transfer) {}
 
   private final QuestionMapper mapper;
+  private final ReadCache readCache;
 
-  public Catalog(QuestionMapper mapper) {
+  public Catalog(QuestionMapper mapper, ReadCache readCache) {
     this.mapper = mapper;
+    this.readCache = readCache;
   }
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
+    var insertedIds = new ArrayList<String>();
     try (var input = new ClassPathResource("questions.json").getInputStream()) {
       for (Question question : Support.JSON.readValue(input, Question[].class)) {
         if (mapper.selectById(question.id()) != null) continue;
@@ -65,23 +69,30 @@ public class Catalog implements ApplicationRunner {
         row.setPayload(Support.json(question));
         try {
           mapper.insert(row);
+          insertedIds.add(question.id());
         } catch (DuplicateKeyException ignored) {
           /* Another instance seeded it. */
         }
       }
+    } finally {
+      if (!insertedIds.isEmpty()) readCache.invalidateQuestions(insertedIds);
     }
   }
 
   public List<Map<String, String>> list() {
-    return mapper.selectList(new QueryWrapper<QuestionRow>().orderByAsc("id")).stream()
+    return readCache.getQuestionList(() -> mapper.selectList(
+        new QueryWrapper<QuestionRow>().select("id", "title", "category").orderByAsc("id")).stream()
         .map(row ->
             Map.of("id", row.getId(), "title", row.getTitle(), "category", row.getCategory()))
-        .toList();
+        .toList());
   }
 
   public Question get(String id) {
-    QuestionRow row = mapper.selectById(id);
-    if (row == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "题目不存在");
-    return Support.read(row.getPayload(), Question.class);
+    Question question = readCache.getQuestion(id, () -> {
+      QuestionRow row = mapper.selectById(id);
+      return row == null ? null : Support.read(row.getPayload(), Question.class);
+    });
+    if (question == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "题目不存在");
+    return question;
   }
 }

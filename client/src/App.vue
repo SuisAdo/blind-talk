@@ -11,7 +11,7 @@ const answer=ref(''), config=ref({demo:true}), audioId=ref(null), recording=ref(
 const pending=ref(null), playback=ref(''), recordedBlob=ref(null), uploading=ref(false), failedJobs=ref([]), onlyFailed=ref(false), callSummary=ref([])
 let uploadRequest=null, audioOwner=null
 const visibleSessions=computed(()=>onlyFailed.value?sessions.value.filter(s=>failedJobs.value.some(j=>j.session_id===s.id)):sessions.value)
-const jobLabel=computed(()=>{const j=activeJob.value;if(!j)return '等待处理';if(j.wait_reason==='RATE_LIMITED')return '请求较多，等待处理';if(j.wait_reason==='LIMITER_UNAVAILABLE')return '调用服务暂不可用，等待恢复';if(j.wait_reason==='SHUTDOWN_RELEASED')return '服务重启中，任务将自动继续';if(j.wait_reason==='AUTO_RETRY')return '处理暂时失败，等待自动重试';return j.state==='QUEUED'?(j.stage==='ASR'?'等待转写':'等待诊断'):(j.stage==='ASR'?'正在转写录音':'正在诊断并准备追问')})
+const jobLabel=computed(()=>{const j=activeJob.value;if(!j)return '等待处理';if(j.wait_reason==='CIRCUIT_OPEN')return j.last_error;if(j.wait_reason==='RATE_LIMITED')return '请求较多，等待处理';if(j.wait_reason==='LIMITER_UNAVAILABLE')return '调用服务暂不可用，等待恢复';if(j.wait_reason==='SHUTDOWN_RELEASED')return '服务重启中，任务将自动继续';if(j.wait_reason==='AUTO_RETRY')return '处理暂时失败，等待自动重试';return j.state==='QUEUED'?(j.stage==='ASR'?'等待转写':'等待诊断'):(j.stage==='ASR'?'正在转写录音':'正在诊断并准备追问')})
 let streamController, recorder, microphone, recordTimer, restoreTimer
 const turn=computed(()=>session.value?.turns.find(t=>t.id===session.value.current_turn))
 const activeJob=computed(()=>session.value?.jobs.find(j=>j.turn_id===session.value.current_turn))

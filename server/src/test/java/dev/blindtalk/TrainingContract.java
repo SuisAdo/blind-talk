@@ -29,9 +29,11 @@ abstract class TrainingContract {
   @Autowired org.springframework.transaction.support.TransactionTemplate tx;
   @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
   @Autowired DatasetPublisher publishedDatasets;
+  @Autowired ReadCache readCache;
+  @Autowired ProviderCircuitBreaker circuitBreaker;
   String user;
 
-  CallControl adapterControl(int budget) {return new CallControl(db,tx,redis,publishedDatasets,false,budget,5,10,30,30);}
+  CallControl adapterControl(int budget) {return new CallControl(db,tx,redis,publishedDatasets,training,circuitBreaker,false,budget,5,10,30,30);}
   String bindAdapterJob(CallControl control,String stage,String answer) {
     var job=submit(newSession(),Support.id(),answer);
     db.update("UPDATE job SET stage=? WHERE id=?",stage,job.get("id"));
@@ -350,8 +352,12 @@ abstract class TrainingContract {
     assertThat(result.outcome()).isEqualTo(ReviewComparison.Outcome.UNCERTAIN);
     assertThat(result.review().verdict()).isEqualTo("UNCERTAIN");
 
-    db.update("UPDATE training_turn SET transcript=? WHERE id=?",
-        "没有原来的引文", review.get("current_turn"));
+    tx.executeWithoutResult(status -> {
+      db.update("UPDATE training_turn SET transcript=? WHERE id=?",
+          "没有原来的引文", review.get("current_turn"));
+      db.update("UPDATE training_session SET version=version+1 WHERE id=?", review.get("id"));
+      training.invalidateUpdatedSession((String) review.get("id"));
+    });
     var reloaded = (ReviewComparison) training.session(user, (String) review.get("id"))
         .get("reviewComparison");
     assertThat(reloaded.outcome()).isEqualTo(ReviewComparison.Outcome.UNCERTAIN);

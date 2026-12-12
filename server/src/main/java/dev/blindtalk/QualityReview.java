@@ -20,7 +20,10 @@ public class QualityReview {
   private final JdbcTemplate db;
   private final TransactionTemplate tx;
   private final Feedback feedback;
-  public QualityReview(JdbcTemplate db,TransactionTemplate tx,Feedback feedback) {this.db=db;this.tx=tx;this.feedback=feedback;}
+  private final ReadCache readCache;
+  public QualityReview(JdbcTemplate db,TransactionTemplate tx,Feedback feedback,ReadCache readCache) {
+    this.db=db;this.tx=tx;this.feedback=feedback;this.readCache=readCache;
+  }
 
   static void required(String value,int max,String message) {
     if(value==null||value.isBlank()||value.length()>max)throw Support.bad(message);
@@ -67,7 +70,10 @@ public class QualityReview {
       if(db.update("UPDATE training_feedback SET review_revision=?,review_state=?,version=version+1 WHERE id=? AND review_revision=?",revision+1,in.conclusion(),in.feedbackId(),revision)!=1)throw Support.conflict("复核版本冲突");
       db.update("INSERT INTO feedback_event(id,feedback_id,actor_id,event_type,from_version,to_version,payload,created_at) VALUES(?,?,?,'REVIEW',?,?,?,?)",
           Support.id(),in.feedbackId(),owner,version,version+1,Feedback.canonical(Map.of("reviewer",reviewer,"revision",revision+1,"conclusion",in.conclusion(),"reason",in.reason())),now);
-      db.update("UPDATE training_session SET version=version+1 WHERE id=?",row.get("session_id"));
+      String sessionId=(String)row.get("session_id");
+      db.update("UPDATE training_session SET version=version+1 WHERE id=?",sessionId);
+      readCache.invalidateSessionAfterCommit(sessionId,
+          db.queryForObject("SELECT version FROM training_session WHERE id=?",Long.class,sessionId));
       return Map.of("feedbackId",in.feedbackId(),"revision",revision+1,"replayed",false);
     });
   }

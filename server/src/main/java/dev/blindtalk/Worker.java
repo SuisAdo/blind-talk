@@ -220,6 +220,7 @@ public class Worker implements SmartLifecycle {
           db.update(
               "UPDATE training_session SET version=version+1 WHERE id=?",
               sessions.getFirst().get("id"));
+          training.invalidateUpdatedSession((String) sessions.getFirst().get("id"));
           db.update("UPDATE provider_call SET result='UNKNOWN' WHERE job_id=? AND result IS NULL", id);
           return db.queryForMap("SELECT * FROM job WHERE id=? AND lease_token=?", id, token);
         });
@@ -405,6 +406,7 @@ public class Worker implements SmartLifecycle {
               db.update(
                   "UPDATE training_session SET version=version+1 WHERE id=?",
                   job.get("session_id"));
+              training.invalidateUpdatedSession((String) job.get("session_id"));
               db.update(
                   "UPDATE job SET updated_at=? WHERE id=?",
                   System.currentTimeMillis(),
@@ -492,6 +494,7 @@ public class Worker implements SmartLifecycle {
                   "UPDATE job SET updated_at=? WHERE id=?",
                   System.currentTimeMillis(),
                   job.get("id"));
+              training.invalidateUpdatedSession((String) session.get("id"));
               return true;
             }));
   }
@@ -543,6 +546,7 @@ public class Worker implements SmartLifecycle {
                   db.update(
                       "UPDATE training_session SET version=version+1 WHERE id=?",
                       job.get("session_id"));
+                  training.invalidateUpdatedSession((String) job.get("session_id"));
                   training.outbox((String) job.get("id"), (String) job.get("stage"));
                   return true;
                 }));
@@ -615,6 +619,7 @@ public class Worker implements SmartLifecycle {
                 "UPDATE training_session SET status='FAILED',version=version+1 WHERE id=?",
                 job.get("session_id"));
           else training.outbox((String) job.get("id"), (String) job.get("stage"));
+          training.invalidateUpdatedSession((String) job.get("session_id"));
         });
   }
 

@@ -17,10 +17,12 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class Auth {
   private final JdbcTemplate db;
+  private final ReadCache readCache;
   private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 
-  public Auth(JdbcTemplate db) {
+  public Auth(JdbcTemplate db, ReadCache readCache) {
     this.db = db;
+    this.readCache = readCache;
   }
 
   public Map<String, String> register(String name, String password) {
@@ -69,13 +71,13 @@ public class Auth {
 
   public String user(String authorization) {
     if (authorization == null || !authorization.startsWith("Bearer ")) throw unauthorized();
-    var rows =
-        db.queryForList(
-            "SELECT user_id FROM access_token WHERE token_hash=? AND expires_at>?",
-            Support.hash(authorization.substring(7)),
-            System.currentTimeMillis());
-    if (rows.isEmpty()) throw unauthorized();
-    return (String) rows.getFirst().get("user_id");
+    String hash = Support.hash(authorization.substring(7));
+    var entry = readCache.getToken(hash, () -> db.query(
+        "SELECT user_id,expires_at FROM access_token WHERE token_hash=? AND expires_at>?",
+        rs -> rs.next() ? new ReadCache.TokenEntry(rs.getString("user_id"), rs.getLong("expires_at")) : null,
+        hash, System.currentTimeMillis()));
+    if (entry == null || entry.expiresAt() <= System.currentTimeMillis()) throw unauthorized();
+    return entry.user();
   }
 
   private ResponseStatusException unauthorized() {

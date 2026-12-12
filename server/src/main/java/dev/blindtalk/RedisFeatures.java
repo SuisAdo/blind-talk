@@ -9,20 +9,23 @@ import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
 /**
- * Redis 跨实例进度订阅的装配入口，仅在启用 Redis 时生效。
- * 收到会话变化通知后交给 Events 读取并推送快照；通知本身不保存训练结果。
+ * 装配 Redis 跨实例订阅，将进度消息交给 Events，将提交后的缓存失效交给 ReadCache。
  */
 @Configuration
 @ConditionalOnProperty(name = "blind.redis-enabled", havingValue = "true")
 public class RedisFeatures {
   @Bean
-  RedisMessageListenerContainer eventListener(RedisConnectionFactory factory, Events events) {
+  RedisMessageListenerContainer eventListener(RedisConnectionFactory factory, Events events, ReadCache readCache) {
     var container = new RedisMessageListenerContainer();
     container.setConnectionFactory(factory);
     container.addMessageListener(
         (message, pattern) ->
             events.broadcast(new String(message.getBody(), StandardCharsets.UTF_8)),
         new ChannelTopic("blind-events"));
+    container.addMessageListener(
+        (message, pattern) ->
+            readCache.onRemoteInvalidation(new String(message.getBody(), StandardCharsets.UTF_8)),
+        new ChannelTopic(ReadCache.INVALIDATION_CHANNEL));
     return container;
   }
 }

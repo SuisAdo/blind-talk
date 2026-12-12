@@ -8,7 +8,10 @@ import java.util.Objects;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.JdbcUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -20,17 +23,27 @@ import org.springframework.web.server.ResponseStatusException;
 public class Training {
   private final JdbcTemplate db;
   private final TransactionTemplate tx;
+  private final TransactionTemplate readTx;
+  private final boolean h2;
   private final Catalog catalog;
   private final ApplicationEventPublisher events;
   private final Feedback feedback;
+  private final ReadCache readCache;
 
   public Training(
-      JdbcTemplate db, TransactionTemplate tx, Catalog catalog, ApplicationEventPublisher events, Feedback feedback) {
+      JdbcTemplate db, TransactionTemplate tx, Catalog catalog, ApplicationEventPublisher events,
+      Feedback feedback, ReadCache readCache) throws org.springframework.jdbc.support.MetaDataAccessException {
     this.db = db;
     this.tx = tx;
     this.catalog = catalog;
     this.events = events;
     this.feedback = feedback;
+    this.readCache = readCache;
+    this.readTx = new TransactionTemplate(tx.getTransactionManager());
+    this.readTx.setReadOnly(true);
+    h2 = "H2".equalsIgnoreCase(JdbcUtils.extractDatabaseMetaData(
+        Objects.requireNonNull(db.getDataSource()), metadata -> metadata.getDatabaseProductName()));
+    if (!h2) readTx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
   }
 
   public Map<String, Object> owned(String table, String id, String user) {
@@ -53,7 +66,7 @@ public class Training {
         var review = owned("review_task", reviewId, user, true);
         questionIdCheck(questionId, (String) review.get("question_id"));
         if (review.get("active_session") != null)
-          return session(user, (String) review.get("active_session"));
+          return loadConsistentSnapshot(user, (String) review.get("active_session"));
         if ("COMPLETED".equals(review.get("state"))) throw Support.conflict("复练已完成");
       }
       Catalog.Question question = catalog.get(questionId);
@@ -77,7 +90,8 @@ public class Training {
       }
       if (reviewId != null)
         db.update("UPDATE review_task SET active_session=? WHERE id=?", id, reviewId);
-      return session(user, id);
+      readCache.invalidateSessionAfterCommit(id, 0L);
+      return loadSnapshot(user, id);
     });
   }
 
@@ -93,18 +107,42 @@ public class Training {
   }
 
   public Map<String, Object> session(String user, String id) {
-    return tx.execute(status -> snapshot(user,id));
+    if (TransactionSynchronizationManager.isActualTransactionActive()) return loadConsistentSnapshot(user, id);
+    var snapshot = readCache.getSessionSnapshot(user, id,
+        () -> readTx.execute(status -> loadConsistentSnapshot(user, id)));
+    restoreSnapshotView(snapshot);
+    return snapshot;
   }
 
-  private Map<String, Object> snapshot(String user, String id) {
-    // A short session lock keeps version, turns and feedback targets from different commits apart.
-    var result = owned("training_session", id, user, true);
+  private Map<String, Object> loadConsistentSnapshot(String user, String id) {
+    for (;;) {
+      var result = loadSnapshot(user, id);
+      // H2 默认 READ COMMITTED，每条语句可看到更新的提交版本。
+      if (!h2 || version(result) == sessionVersion(id)) return result;
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static void restoreSnapshotView(Map<String, Object> snapshot) {
+    // Java 调用者仍可直接使用复练对照记录。
+    if (snapshot.get("reviewComparison") instanceof Map<?, ?> comparison)
+      snapshot.put("reviewComparison", Support.JSON.convertValue(comparison, ReviewComparison.class));
+    // 等待预算的操作提示可随时间变化，即使会话版本没变。
+    var jobs = (List<Map<String, Object>>) snapshot.get("jobs");
+    for (var job : jobs) {
+      if ("BUDGET_EXHAUSTED".equals(job.get("error_code"))) JobView.refreshRecovery(job);
+    }
+  }
+
+  private Map<String, Object> loadSnapshot(String user, String id) {
+    var result = owned("training_session", id, user, false);
     var turns = db.queryForList(
-        "SELECT id,turn_number,kind,prompt_id,prompt_text,answer_text,audio_id,transcript,transcript_hints,diagnosis,routing_decision"
+        "SELECT id,turn_number,kind,prompt_id,prompt_text,reference_text,answer_text,audio_id,transcript,transcript_hints,diagnosis,routing_decision"
             + " FROM training_turn WHERE session_id=? ORDER BY turn_number",
         id);
     result.put("turns", turns);
     feedback.enrich(user,id,turns);
+    turns.forEach(turn -> turn.remove("reference_text"));
     result.put(
         "jobs",
         db.queryForList(
@@ -125,6 +163,18 @@ public class Training {
       }
     }
     return result;
+  }
+
+  private static long version(Map<String, Object> session) {
+    return ((Number) session.get("version")).longValue();
+  }
+
+  private long sessionVersion(String id) {
+    return db.queryForObject("SELECT version FROM training_session WHERE id=?", Long.class, id);
+  }
+
+  void invalidateUpdatedSession(String id) {
+    readCache.invalidateSessionAfterCommit(id, sessionVersion(id));
   }
 
   private ReviewComparison compareReview(
@@ -206,6 +256,7 @@ public class Training {
         db.update(
             "UPDATE training_session SET status='PROCESSING',version=version+1 WHERE id=?",
             session);
+        readCache.invalidateSessionAfterCommit(session, version + 1);
         outbox(job, stage);
         return publicJob(user, job);
       });
@@ -263,6 +314,7 @@ public class Training {
       db.update(
           "UPDATE training_session SET status='PROCESSING',version=version+1 WHERE id=?",
           job.get("session_id"));
+      readCache.invalidateSessionAfterCommit((String) job.get("session_id"), version(session) + 1);
       outbox(id, (String) job.get("stage"));
       return publicJob(user, id);
     });

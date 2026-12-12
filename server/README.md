@@ -85,7 +85,8 @@ flowchart LR
 | [Catalog.java](src/main/java/dev/blindtalk/Catalog.java) | 加载和读取版本化题目、参考解释、考查点及候选追问 | 创建训练和诊断选题之前提供固定内容 |
 | [QuestionRow.java](src/main/java/dev/blindtalk/QuestionRow.java) | 题目表的持久化映射对象 | QuestionMapper 与题目表之间的数据形状 |
 | [QuestionMapper.java](src/main/java/dev/blindtalk/QuestionMapper.java) | 题目表的 MyBatis-Plus 访问接口 | 由 Catalog 使用；不是全部业务的数据库入口 |
-| [Training.java](src/main/java/dev/blindtalk/Training.java) | 会话、回答受理、作业查询重试、复练关联及恢复快照 | 受理事务在这里；与 Worker 协作完成整条轮次链路 |
+| [Training.java](src/main/java/dev/blindtalk/Training.java) | 会话、回答受理、作业查询重试、复练关联及无锁恢复快照 | 写入校验会话版本，MySQL 快照回源使用只读 Repeatable Read |
+| [ReadCache.java](src/main/java/dev/blindtalk/ReadCache.java) | 题库、令牌和快照的 Caffeine / Redis 缓存，合并回源、负缓存和 TTL 抖动 | Auth、Catalog、Training 共用。以版本水位校验快照回填，提交后发出跨实例失效消息 |
 | [JobView.java](src/main/java/dev/blindtalk/JobView.java) | 统一作业状态与恢复动作，过滤内部执行字段 | Training 的作业查询 → 页面等待或失败提示 |
 | [ReviewComparison.java](src/main/java/dev/blindtalk/ReviewComparison.java) | 按同一考查点对照初练与复练的原话证据 | 复练回顾时生成“理解改善、仍需复练、待确认”等结果 |
 
@@ -98,9 +99,9 @@ flowchart LR
 | [AudioStorage.java](src/main/java/dev/blindtalk/AudioStorage.java) | 幂等上传、私有回听、转码、存储选择及无引用录音清理 | Api 上传/回听；Worker 读取音频并准备 ASR 输入 |
 | [Worker.java](src/main/java/dev/blindtalk/Worker.java) | 训练作业领取、分阶段线程池、续租自隔离、优雅停机释放租约、检查点和失败处理 | 回答已受理之后执行；在本文件事务接受结果并推进，停机按 SmartLifecycle 排空并归还租约 |
 | [Messaging.java](src/main/java/dev/blindtalk/Messaging.java) | Outbox 无锁读按主键投递/跳过、历史保留清理及 RocketMQ 阶段通知 | 数据库待投递记录 → MQ → Worker；消除与 Worker 的反向加锁死锁，执行去重与恢复仍归数据库作业 |
-| [ReliabilityMetrics.java](src/main/java/dev/blindtalk/ReliabilityMetrics.java) | 投递/冲突/接管/失权/停机释放计数器、线程池绑定、周期采样积压与时钟偏差 Gauge 及健康详情 | 连接 Outbox、Worker 与 Actuator `/actuator/health`、`/actuator/metrics`；不以积压判存活失败 |
+| [ReliabilityMetrics.java](src/main/java/dev/blindtalk/ReliabilityMetrics.java) | 投递、租约、缓存与熔断指标，线程池绑定，周期采样积压与时钟偏差 | Actuator 暴露 `blind.circuit.state`、`blind.circuit.rejected`、`blind.circuit.transitions`，`reliability` 健康详情含 `circuitAsr` 和 `circuitLlm` |
 | [Events.java](src/main/java/dev/blindtalk/Events.java) | SSE 连接管理与已保存快照推送 | Worker 状态变化 → 本机/其他实例页面；断线不丢持久化结果 |
-| [RedisFeatures.java](src/main/java/dev/blindtalk/RedisFeatures.java) | 装配 Redis 跨实例进度订阅 | Redis 通知 → Events；只是通知连接，不是状态事实源 |
+| [RedisFeatures.java](src/main/java/dev/blindtalk/RedisFeatures.java) | 装配 Redis 跨实例进度和缓存失效订阅 | 进度消息进入 Events，缓存失效消息进入 ReadCache |
 
 ### AI 诊断、追问与调用治理
 
@@ -110,7 +111,9 @@ flowchart LR
 | [DiagnosisRound.java](src/main/java/dev/blindtalk/DiagnosisRound.java) | 共用一轮诊断与追问计算 | Providers → 校验 → FollowupPolicy；不自行提交训练或评测状态 |
 | [TranscriptHints.java](src/main/java/dev/blindtalk/TranscriptHints.java) | 从原始转写提出有限的疑似术语候选 | 音频转写之后、诊断解释之前；不替换原文 |
 | [FollowupPolicy.java](src/main/java/dev/blindtalk/FollowupPolicy.java) | 根据已问问题、覆盖情况和诊断裁决下一问 | 模型建议之后、轮次推进之前；保存建议与最终选择的差异 |
-| [CallControl.java](src/main/java/dev/blindtalk/CallControl.java) | 统一执行权、频率、预算和真实调用归属保护 | 每次实际 ASR/LLM/修复请求之前；HTTP 返回后记传输结果 |
+| [CallControl.java](src/main/java/dev/blindtalk/CallControl.java) | 统一执行权、熔断、双桶限流、预算和真实调用归属保护 | 实际 ASR/LLM/修复请求前授权，HTTP 返回后记录传输与熔断结果 |
+| [ProviderCircuitBreaker.java](src/main/java/dev/blindtalk/ProviderCircuitBreaker.java) | 实例内按 ASR/LLM 维护滑动故障窗口、冷却与限量探针 | CallControl 请求许可，熔断等待由训练作业或评测单元持久化 |
+| [RedisTokenBucket.java](src/main/java/dev/blindtalk/RedisTokenBucket.java) | 单脚本原子补充、扣减令牌和计算重试毫秒数 | Api 用户单桶，CallControl 用户及全局同槽双桶 |
 | [CallObservations.java](src/main/java/dev/blindtalk/CallObservations.java) | 保存评测调用的追加观察、迟到事实及矛盾信息 | CallControl → 原 callId 的观察；不改有效结果、不重新扣预算 |
 
 ### 反馈与样本发布
@@ -141,7 +144,7 @@ flowchart LR
 
 | 文件或目录 | 含义及使用位置 |
 | --- | --- |
-| [application.yml](src/main/resources/application.yml) | 公共配置：端口、优雅停机、数据源、中间件、并发、租约、Outbox 保留、调用参数及 health/metrics 端点；实际值由环境变量覆盖 |
+| [application.yml](src/main/resources/application.yml) | 公共配置含缓存 TTL、`API_RATE_RPM`、各上游 RPM 和 `CIRCUIT_*` 熔断参数。demo 关闭 Redis 后使用本地缓存 |
 | [application-demo.yml](src/main/resources/application-demo.yml) | demo 覆盖配置：H2、固定诊断、本地录音，关闭 Redis/RocketMQ 及 Redis 健康检查 |
 | [questions.json](src/main/resources/questions.json) | 启动时由 Catalog 加载的版本化题目内容；进行中的训练读取固定题目版本 |
 | [evaluation.json](src/main/resources/evaluation.json) | EvaluationRunner 的早期预置样本，标记为待人审，不是已完成人标的数据集 |
@@ -167,7 +170,7 @@ JSON 数据不能直接加注释，本页解释其用途。运行生成的 `targ
 
 ## 测试文件怎样对应业务
 
-共享契约按 **TrainingContract → FeedbackContract → QualityContract → EvaluationContract → RecoveryContract → ReliabilityContract** 逐层增加场景，最后由 H2 和 MySQL 两个测试类继承执行。它们不是六套独立应用，也不能把两库相同断言当作两倍独立业务场景。
+共享契约按 **TrainingContract → FeedbackContract → QualityContract → EvaluationContract → RecoveryContract → ReliabilityContract → ReadCacheContract → ResilienceAndCacheContract** 逐层增加场景，最后由 H2 和 MySQL 两个测试类继承执行。它们不是八套独立应用，也不能把两库相同断言当作两倍独立业务场景。
 
 | 文件 | 验证什么 |
 | --- | --- |
@@ -177,6 +180,11 @@ JSON 数据不能直接加注释，本页解释其用途。运行生成的 `targ
 | [EvaluationContract.java](src/test/java/dev/blindtalk/EvaluationContract.java) | 台账、调用归属、预算和结果接受 |
 | [RecoveryContract.java](src/test/java/dev/blindtalk/RecoveryContract.java) | 接管、未知重试、观察、一致性报告及旧计划兼容 |
 | [ReliabilityContract.java](src/test/java/dev/blindtalk/ReliabilityContract.java) | Outbox 扫描并发去死锁、按主键跳过、停机租约释放、宽限期排空与历史清理 |
+| [ReadCacheContract.java](src/test/java/dev/blindtalk/ReadCacheContract.java) | 共享验证无锁冷读、读写版本一致性、合并回源、旧回填拒绝、负缓存和回滚不失效 |
+| [ResilienceAndCacheContract.java](src/test/java/dev/blindtalk/ResilienceAndCacheContract.java) | 共享验证 HTTP 503 熔断、零额外调用与预算/尝试、自动探针恢复和健康详情 |
+| [CircuitBreakerTest.java](src/test/java/dev/blindtalk/CircuitBreakerTest.java) | 不启动 Spring，验证滑窗、探针并发和代次隔离 |
+| [RedisTokenBucketTest.java](src/test/java/dev/blindtalk/RedisTokenBucketTest.java) | 指定本机 Redis 端口，验证单桶与双桶、精确等待、桶状态及 TTL |
+| [ReadCacheRedisTest.java](src/test/java/dev/blindtalk/ReadCacheRedisTest.java) | 设置 `READ_CACHE_TEST_REDIS_PORT` 后验证本机真实 Redis Lua 与双实例 L1 失效 |
 | [DemoTrainingTest.java](src/test/java/dev/blindtalk/DemoTrainingTest.java) | 用 H2 运行整条共享契约，不调用真实模型 |
 | [MySqlTrainingTest.java](src/test/java/dev/blindtalk/MySqlTrainingTest.java) | 用 Testcontainers MySQL 运行同一契约，需要 Docker |
 | [DiagnosticGuidanceTest.java](src/test/java/dev/blindtalk/DiagnosticGuidanceTest.java) | 不依赖数据库的术语与追问规则边界 |
