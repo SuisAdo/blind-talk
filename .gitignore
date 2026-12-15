@@ -17,12 +17,12 @@ dist/
 Thumbs.db
 
 # Local interview prep & internal workspace logs (kept locally, not pushed to public GitHub)
-项目简历.md
-面试考前速查卡.md
-项目面试全解.md
-面试资料/
+/项目简历.md
+/面试考前速查卡.md
+/项目面试全解.md
+/面试资料/
 设计与验收记录.md
-改进历程.md
+/改进历程.md
 改进记录/
 P0-换机验收.md
 验收-私有录音与重启恢复.md
