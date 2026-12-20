@@ -19,7 +19,8 @@
 
 > 本仓库不仅包含可运行的完整工程源码，也整理了完整的 **Java 后端面试项目讲解、简历写法、高频连环追问与工程演进记录**，方便直接用于面试复盘与项目分享：
 >
-> - **[项目面试全解](docs/interview/项目面试全解.md)**：按「开场总述 → 一次回答完整旅程 → 6 条核心亮点逐章追问 → 实测口径与避坑」展开的完整面经。
+> - **[项目面试全解](docs/interview/项目面试全解.md)**：按「开场总述 → 11 张核心表与小明语音实战串联 → Redis 全流程表 → 6 条核心亮点逐章追问 → 实测口径与避坑」展开的完整面经。
+> - **[离线交互式备考手册（HTML）](docs/interview/项目面试全解-备考手册.html)**：零外链单文件交互手册（克隆/下载后双击即开），集成 8 张离线彩色 SVG 图表、5 大后端全流程动画演示、一键遮答案自测与彩色 PDF 导出。
 > - **[面试考前速查卡](docs/interview/面试考前速查卡.md)**：考前 10 分钟速览，含 2 分钟总述、30 秒口述骨架、Top 19 连环拷打与精准参数/雷区表。
 > - **[项目简历模板](docs/interview/项目简历.md)**：对齐现行机制与实测数据的 3 套精炼写法（网申 6 条 / PDF 5 条 / 极简 4 条）及问题映射表。
 > - **[分模块专题资料](docs/interview/面试资料/README.md)**：`01`～`14` 分模块深度拆解（并发、Outbox、租约、限流熔断、私有存储、AI 诊断与可恢复评测）。
@@ -190,15 +191,32 @@ sequenceDiagram
 
 ## 3 步快速启动
 
+> 前置要求：**JDK 21+**、**Node.js 22.12+**（`npm` 或 `pnpm`）；使用完整中间件模式时额外需要 **Docker Desktop**（启动前请确保 Docker 引擎处于运行状态）。  
+> **终端提示**：Windows 请在 **PowerShell**（而非 CMD）中进入仓库根目录执行以下命令；未安装 PowerShell 7（`pwsh`）时，使用系统自带的 `powershell` 即可。
+
 ### 方式一：无密钥演示模式（推荐，1 分钟体验）
 
-无需 Docker、Redis、RocketMQ 或任何 AI API Key，使用内置 H2 文件库与固定演示诊断。前置要求：**JDK 21+**、**Node.js 22.12+**、**pnpm 11**。
+无需 Docker、Redis、RocketMQ 或任何 AI API Key，使用内置 H2 文件库与固定演示诊断。
 
 **第 1 步：启动后端（默认监听 `127.0.0.1:8088`）**
 
+- **方式 A（推荐，直接运行已打包 JAR，秒级启动）**：
+
 ```powershell
-# Windows PowerShell（项目根目录）
-pwsh -File scripts/server.ps1
+# Windows PowerShell
+java -jar server\target\blind-talk-0.1.0.jar --spring.profiles.active=demo
+```
+
+```bash
+# macOS / Linux
+java -jar server/target/blind-talk-0.1.0.jar --spring.profiles.active=demo
+```
+
+- **方式 B（从源码编译启动；首次运行会往 `.maven/repository` 下载依赖）**：
+
+```powershell
+# Windows PowerShell 5.1（已安装 PowerShell 7 可改用 pwsh）
+powershell -ExecutionPolicy Bypass -File scripts\server.ps1
 ```
 
 ```bash
@@ -208,10 +226,13 @@ cd server && ./mvnw spring-boot:run -Dspring-boot.run.profiles=demo
 
 **第 2 步：启动前端工作台（默认监听 `127.0.0.1:5188`）**
 
-```bash
+新开一个终端标签页进入 `client` 目录：
+
+```powershell
 cd client
-pnpm install --frozen-lockfile
-pnpm dev
+npm install
+npm run dev
+# 如本机已配置 pnpm，也可使用：pnpm install --frozen-lockfile; pnpm dev
 ```
 
 **第 3 步：浏览器体验完整闭环**
@@ -224,21 +245,88 @@ pnpm dev
 
 ---
 
-### 方式二：完整中间件模式（MySQL + Redis + RocketMQ + MinIO + 真实 ASR/LLM）
+### 方式二：完整中间件模式（MySQL + Redis + RocketMQ + MinIO + 可选真实 ASR/LLM）
+
+> 由于 Docker Hub / Quay 公开仓库已不再提供免费 `minio/minio` 镜像，推荐将 **MySQL / Redis / RocketMQ（Docker）** 与 **MinIO（本机源码编译版）** 分别启动；若所在环境有可用的私有 MinIO 镜像，也可直接运行 `docker compose up -d`。
+
+**第 1 步：确保 Docker Desktop 已启动，生成 `.env` 并启动 MySQL + Redis + RocketMQ**
+
+打开第 1 个 PowerShell 窗口，进入项目根目录：
 
 ```powershell
+cd <项目根目录>
+
 # 1. 复制环境变量模板（密钥仅留在本机 .env，已被 .gitignore 忽略）
 Copy-Item .env.example .env
 
-# 2. 启动基础中间件（MySQL 8.0.44 / Redis 7.4 / RocketMQ 5.3.4 / MinIO）
-docker compose up -d
-
-# 3. 以 full 模式启动后端，再启动前端
-pwsh -File scripts/server.ps1 -Mode full
+# 2. 启动 MySQL 8.0.44 / Redis 7.4 / RocketMQ 5.3.4
+docker compose up -d mysql redis broker
+docker compose ps
 ```
 
-- 接入真实模型：在 `.env` 设置 `AI_MODE=remote`，填入 `LLM_URL` / `LLM_KEY` / `LLM_MODEL`（已验证 DeepSeek `deepseek-flash`）与 `ASR_URL` / `ASR_KEY` / `ASR_MODEL`（已验证硅基流动 `FunAudioLLM/SenseVoiceSmall`）及本机 `FFMPEG` 路径。
-- 如本机无法拉取 MinIO 镜像，可运行 `docker compose up -d mysql redis broker` 并在 `.env` 中设置 `STORAGE=local` 回退本地私有目录存储。
+确认 `mysql`（`healthy`）、`redis`、`namesrv`、`broker` 均为 `Up` 状态。
+
+**第 2 步：启动本机 MinIO（监听 `127.0.0.1:9018`，控制台 `http://127.0.0.1:9019`）**
+
+新开第 2 个 PowerShell 标签页运行（保持该窗口开启）：
+
+```powershell
+cd <项目根目录>
+
+# 如首次使用尚未编译 .data/recovery/tools/minio.exe，先执行一次：
+# powershell -ExecutionPolicy Bypass -File scripts\minio.ps1 -Mode build
+
+powershell -ExecutionPolicy Bypass -File scripts\minio.ps1
+```
+
+> 若无需演示 MinIO 控制台，也可跳过本步，直接在 `.env` 中增加 `STORAGE=local` 回退到本地私有目录存储。
+
+**第 3 步：以 `full` 模式启动后端（监听 `127.0.0.1:8088`）**
+
+新开第 3 个 PowerShell 标签页运行（保持该窗口开启）：
+
+- **方式 A（推荐，加载 `.env` 后直接运行已打包 JAR）**：
+
+```powershell
+# Windows PowerShell
+cd <项目根目录>
+Get-Content .env | ForEach-Object { if ($_ -match '^([A-Z][A-Z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') } }
+java -jar server\target\blind-talk-0.1.0.jar --spring.profiles.active=full
+```
+
+```bash
+# macOS / Linux（在项目根目录执行）
+set -a && source .env && set +a
+java -jar server/target/blind-talk-0.1.0.jar --spring.profiles.active=full
+```
+
+- **方式 B（从源码编译启动）**：
+
+```powershell
+# Windows PowerShell 5.1（已安装 PowerShell 7 可改用 pwsh）
+cd <项目根目录>
+powershell -ExecutionPolicy Bypass -File scripts\server.ps1 -Mode full
+```
+
+看到 Flyway 迁移完成且日志出现 `Started Application` 即启动成功。
+
+**第 4 步：启动前端工作台（监听 `127.0.0.1:5188`）**
+
+新开第 4 个 PowerShell 标签页运行：
+
+```powershell
+cd <项目根目录>\client
+
+# 首次启动前先安装依赖（已安装过可跳过这行）
+npm install
+
+npm run dev
+```
+
+看到 `http://127.0.0.1:5188` 后，用浏览器打开 **`http://127.0.0.1:5188`** 即可开始完整中间件模式演示。
+
+- **接入真实模型**：默认 `.env` 中 `AI_MODE=demo`（走完整中间件但保留可控固定诊断）；如需真实模型，在 `.env` 设置 `AI_MODE=remote`，填入 `LLM_URL` / `LLM_KEY` / `LLM_MODEL`（已验证 DeepSeek `deepseek-flash`）与 `ASR_URL` / `ASR_KEY` / `ASR_MODEL`（已验证硅基流动 `FunAudioLLM/SenseVoiceSmall`）。
+- **语音录音与 FFmpeg**：在前端点击「录音回答」需要本机可用 `ffmpeg` 将浏览器录音转码为 16 kHz WAV；若提示「重新上传录音」且无法提交，请确认 MinIO（或 `STORAGE=local`）已就绪，并执行 `winget install Gyan.FFmpeg` 后将 `ffmpeg.exe` 绝对路径写入 `.env` 的 `FFMPEG=`，再重启后端。
 
 ---
 
