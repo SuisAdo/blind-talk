@@ -1,0 +1,13 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true; if ! command -v ffmpeg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg; fi; npm --prefix client ci --no-audit --no-fund && (cd server && ./mvnw -B package -DskipTests)",
+  "terminals": [
+    {
+      "name": "server",
+      "command": "java -jar server/target/blind-talk-0.1.0.jar --spring.profiles.active=demo"
+    },
+    {
+      "name": "client",
+      "command": "npm --prefix client run dev"
+    }
+  ]
+}
